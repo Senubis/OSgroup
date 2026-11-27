@@ -223,8 +223,10 @@ void pmm_init(void)
 //  la:     the linear address need to map
 //  create: a logical value to decide if alloc a page for PT
 // return vaule: the kernel virtual address of this pte
+//定位页表项，必要时创建中间级页表
 pte_t *get_pte(pde_t *pgdir, uintptr_t la, bool create)
 {
+    //处理第一级页表
     pde_t *pdep1 = &pgdir[PDX1(la)];
     if (!(*pdep1 & PTE_V))
     {
@@ -238,6 +240,7 @@ pte_t *get_pte(pde_t *pgdir, uintptr_t la, bool create)
         memset(KADDR(pa), 0, PGSIZE);
         *pdep1 = ptd_create(page2ppn(page));
     }
+    //处理第二级页表
     pde_t *pdep0 = &((pte_t *)KADDR(PDE_ADDR(*pdep1)))[PDX0(la)];
     if (!(*pdep0 & PTE_V))
     {
@@ -274,7 +277,7 @@ struct Page *get_page(pde_t *pgdir, uintptr_t la, pte_t **ptep_store)
 // Remove one valid mapping; intermediate page tables remain owned by pgdir.
 static void page_remove_pte(pde_t *pgdir, uintptr_t la, pte_t *ptep)
 {
-    if (*ptep & PTE_V)
+    if (*ptep & PTE_V)//检查页表项有没有有效映射，保证幂等
     {
         struct Page *page = pte2page(*ptep);
         if (page_ref_dec(page) == 0)
@@ -295,6 +298,7 @@ void page_remove(pde_t *pgdir, uintptr_t la)
     }
 }
 
+//把物理页挂到指定线性地址上
 int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
 {
     pte_t *ptep = get_pte(pgdir, la, 1);
@@ -347,11 +351,13 @@ static void check_pgdir(void)
     nr_free_store = nr_free_pages();
 
     assert(npage <= KERNTOP / PGSIZE);
+    //boot_pgdir是一个页目录表，boot_pgdir_va是它的内核虚拟地址，boot_pgdir_pa是它的物理地址
     assert(boot_pgdir_va != NULL && (uint32_t)PGOFF(boot_pgdir_va) == 0);
     assert(get_page(boot_pgdir_va, 0x0, NULL) == NULL);
 
     struct Page *p1, *p2;
     p1 = alloc_page();
+    //把物理页面p1通过多级页表映射到0x0线性地址上，权限为0
     assert(page_insert(boot_pgdir_va, p1, 0x0, 0) == 0);
 
     pte_t *ptep;
@@ -362,7 +368,7 @@ static void check_pgdir(void)
     ptep = (pte_t *)KADDR(PDE_ADDR(boot_pgdir_va[0]));
     ptep = (pte_t *)KADDR(PDE_ADDR(ptep[0])) + 1;
     assert(get_pte(boot_pgdir_va, PGSIZE, 0) == ptep);
-
+    //get_pte查找某个虚拟地址对应的页表项，如果不存在则会分配各级页表
     p2 = alloc_page();
     assert(page_insert(boot_pgdir_va, p2, PGSIZE, PTE_U | PTE_W) == 0);
     assert((ptep = get_pte(boot_pgdir_va, PGSIZE, 0)) != NULL);
@@ -391,7 +397,7 @@ static void check_pgdir(void)
     pde_t *pd1 = boot_pgdir_va, *pd0 = page2kva(pde2page(boot_pgdir_va[0]));
     free_page(pde2page(pd0[0]));
     free_page(pde2page(pd1[0]));
-    boot_pgdir_va[0] = 0;
+    boot_pgdir_va[0] = 0;//清除测试痕迹
     flush_tlb();
 
     assert(nr_free_store == nr_free_pages());

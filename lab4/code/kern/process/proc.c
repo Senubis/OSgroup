@@ -259,7 +259,7 @@ copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf)
 {
     proc->tf = (struct trapframe *)(proc->kstack + KSTACKSIZE) - 1;
     *(proc->tf) = *tf;
-    proc->tf->gpr.a0 = 0;
+    proc->tf->gpr.a0 = 0;//说明这个进程是子进程
     proc->tf->gpr.sp = (esp == 0) ? (uintptr_t)proc->tf : esp;
     proc->context.ra = (uintptr_t)forkret;
     proc->context.sp = (uintptr_t)proc->tf;
@@ -289,23 +289,23 @@ do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     {
         return ret;
     }
-    if ((proc = alloc_proc()) == NULL)
+    if ((proc = alloc_proc()) == NULL)//分配并初始化进程控制块
     {
         return -E_NO_MEM;
     }
 
     proc->parent = current;
-    if ((ret = setup_kstack(proc)) != 0)
+    if ((ret = setup_kstack(proc)) != 0)//分配内核栈
     {
         goto bad_fork_cleanup_proc;
     }
-    if ((ret = copy_mm(clone_flags, proc)) != 0)
+    if ((ret = copy_mm(clone_flags, proc)) != 0)//决定复制还是共享内存空间
     {
         goto bad_fork_cleanup_kstack;
     }
-    copy_thread(proc, stack, tf);
+    copy_thread(proc, stack, tf);//设置进程的中断帧和上下文
 
-    bool intr_flag;
+    bool intr_flag;//保护临界区，防止中断
     local_intr_save(intr_flag);
     {
         proc->pid = get_pid();

@@ -20,6 +20,8 @@ schedule(void) {
     local_intr_save(intr_flag);
 
     current->need_resched = 0;
+
+    
     list_entry_t *start = &current->list_link;
     if (list_empty(start)) {
         // An unlinked process such as idleproc has a self-linked list entry.
