@@ -616,7 +616,99 @@ static int kernel_execve(const char *name, unsigned char *binary, size_t size)
 //lab5 function3 YOUR CODE
 
 
-//lab5 function4 YOUR CODE
+//lab5 function4 2412979
+int
+do_exit(int error_code)
+{
+    if (current == idleproc || current == initproc)
+    {
+        panic("idle or init process cannot exit");
+    }
+
+    struct mm_struct *mm = current->mm;
+    if (mm != NULL)
+    {
+        // Switch away from the user page table before releasing it.
+        lsatp(boot_pgdir_pa);
+        flush_tlb();
+        current->pgdir = boot_pgdir_pa;
+        current->mm = NULL;
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
+
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    current->exit_code = error_code;
+    current->state = PROC_ZOMBIE;
+    if (current->parent->wait_state == WT_CHILD)
+    {
+        wakeup_proc(current->parent);
+    }
+
+    while (current->cptr != NULL)
+    {
+        struct proc_struct *child = current->cptr;
+        current->cptr = child->optr;
+        if (current->cptr != NULL)
+        {
+            current->cptr->yptr = NULL;
+        }
+
+        child->parent = initproc;
+        child->yptr = NULL;
+        child->optr = initproc->cptr;
+        if (child->optr != NULL)
+        {
+            child->optr->yptr = child;
+        }
+        initproc->cptr = child;
+        if (child->state == PROC_ZOMBIE && initproc->wait_state == WT_CHILD)
+        {
+            wakeup_proc(initproc);
+        }
+    }
+    local_intr_restore(intr_flag);
+
+    // The parent reclaims the kernel stack once this process stops running.
+    schedule();
+    panic("do_exit returned");
+}
+
+int
+do_yield(void)
+{
+    current->need_resched = 1;
+    return 0;
+}
+
+int
+do_kill(int pid)
+{
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    struct proc_struct *proc = find_proc(pid);
+    int ret = -E_INVAL;
+    if (proc != NULL && proc != initproc)
+    {
+        ret = -E_KILLED;
+        if (proc->state != PROC_ZOMBIE && !(proc->flags & PF_EXITING))
+        {
+            proc->flags |= PF_EXITING;
+            if (proc->state == PROC_SLEEPING && (proc->wait_state & WT_INTERRUPTED))
+            {
+                wakeup_proc(proc);
+            }
+            ret = 0;
+        }
+    }
+    local_intr_restore(intr_flag);
+    return ret;
+}
 
 
 #define __KERNEL_EXECVE(name, binary, size) ({           \

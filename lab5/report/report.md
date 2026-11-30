@@ -13,6 +13,7 @@
 | 成员 | 负责的练习/模块 |
 |------|----------------|
 | 2411356-华轩宁 | 功能模块一：用户态系统调用功能；功能模块二：创建并加载第一个用户进程 |
+| 2412979-单馨淼 | 功能模块二联调、功能模块四、Challenge 第 2 题 |
 
 ---
 
@@ -215,6 +216,38 @@ Lab2 复用了物理页分配和 DTB 内存初始化。Lab4 接回了 `proc_init
 
 ---
 
+### 功能模块四：进程退出、让出 CPU 和终止
+
+**负责人** 2412979-单馨淼
+
+模块二由 `proc_init() → init_main() → user_main()` 启动。已有的 `load_icode()` 按 ELF 的 `PT_LOAD` 建立用户映射，装入文件数据并留出清零的 BSS 和用户栈。它把入口和栈指针写进 `trapframe`，清除 `SSTATUS_SPP`。`kernel_execve()` 通过 `forkrets → __trapret → sret` 进入 U 态。本次把这条启动路径和模块四联调。用户程序退出后，`do_wait()` 负责收尾。
+
+#### Spec 与提示词
+
+| 接口 | 实现要求 |
+|------|----------|
+| `do_exit(error_code)` | 保护 `idleproc` 和 `initproc`。切回启动页表，最后一个引用释放用户地址空间。记录退出码和僵尸态，唤醒等待的父进程，把子进程交给 `initproc`，然后调度。 |
+| `do_yield()` | 设置 `current->need_resched`，由用户态 trap 返回路径调用调度器。 |
+| `do_kill(pid)` | 查找目标进程，设置 `PF_EXITING`。目标在可中断睡眠中时立即唤醒，由目标自己的等待或 trap 返回路径执行退出。 |
+
+> 对照 Lab5 指导书，在 `proc.c` 的模块四标记处实现 `do_exit()`、`do_yield()` 和 `do_kill()`。结合已有的 `do_wait()`、`wakeup_proc()` 和 `trap()` 核对进程状态、兄弟链表、页表引用计数及中断临界区。保留原标记并填写 2412979。在 WSL 中用课程自带程序验证退出码、让出 CPU、可中断等待和资源回收。
+
+#### 实现与联调
+
+`do_exit()` 切回启动页表后才减少原 `mm` 的引用计数，防止正在使用的页表被释放。它在关中断时写入退出码、发布 `PROC_ZOMBIE`，再唤醒处在 `WT_CHILD` 的父进程。父进程在 `do_wait()` 中先确认子进程和写回地址，写回退出码后再摘除哈希和进程链表节点，释放子进程的内核栈和控制块。
+
+退出进程会把子进程逐个交给 `initproc`，同时补齐父指针和相邻兄弟指针。移交的子进程已经是僵尸时，如果 `initproc` 正在等待，就唤醒它完成回收。被 `kill()` 标记的进程如果阻塞在 `do_wait()`，醒来后会以 `-E_KILLED` 退出，随后它的子进程沿同一条移交路径处理。
+
+第一次跑 `spin` 和 `waitkill` 时，串口停在子进程进入死循环的位置，时钟计数仍在增长。检查 `IRQ_S_TIMER` 发现原实现只更新计数和下次中断时间。补上用户态时钟中断对 `need_resched` 的设置后，已有的 trap 返回路径会调度其他进程。父进程因此能继续执行，发出 `kill()` 并通过 `waitpid()` 回收目标。
+
+### Challenge 第 2 题：首个用户程序何时预加载
+
+用户程序在构建内核时已作为完整 ELF 被嵌入内核映像。Makefile 先用 `tools/user.ld` 生成 `obj/__user_<程序名>.out`，再用 `ld --format=binary` 把这些文件链接进内核的数据段。QEMU 启动并把内核映像放入内存时，这些 ELF 文件的字节就随内核一起进入内存。默认启动的 `exit` ELF 入口是 `0x800020`，而内核符号表中的 `_binary_obj___user_exit_out_start` 位于内核的 `.data` 段。
+
+真正建立进程的用户映射发生在内核启动之后。`user_main()` 用 `KERNEL_EXECVE(exit)` 取得嵌入 ELF 的起始地址和大小。`load_icode()` 解析程序头，为 `PT_LOAD` 段分配并映射用户页，把 ELF 文件中的段数据复制到相应页，再建立用户栈。随后 `sret` 才把执行权交给用户入口。
+
+Linux 的 `execve()` 按路径打开可执行文件，ELF 装载器把文件内容映射到进程地址空间。文件页可在访问时通过缺页处理取得。遇到动态链接的 ELF，`PT_INTERP` 指定的解释器还会装入所需的共享库。Lab5 用嵌入的静态用户程序和提前分配的用户页，省去了文件系统取程序、按需调页和动态链接，让实验集中在 ELF 装载与首次进入用户态。[Linux `execve(2)`](https://man7.org/linux/man-pages/man2/execve.2.html) · [Linux ELF 装载实现](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c#L329-L414)
+
 ## 五、测试与验证
 
 ### 功能模块一 部分验证
@@ -252,12 +285,27 @@ all user-mode processes have quit.
 init check memory pass.
 ```
 
+### B 组联调结果
+
+2026-11-29 在 WSL Ubuntu 22.04、RISC-V GCC 10.2.0、QEMU 6.2.0 下验证。临时副本接入普通 `fork` 并使用课程的 `tools/inject.py` 注入检查。使用 `make build-<用例>` 生成指定镜像，通过 `qemu-system-riscv64 -machine virt -nographic -bios default -kernel bin/ucore.img` 启动。
+
+| 检查 | 串口结果 |
+|------|----------|
+| 课程内核检查 | Process Create、Syscall、Process Control 均为 `PASS` |
+| `hello`、默认启动 | `hello pass.`，默认选中 `exit` 并输出 `exit pass.` |
+| `yield` | 五次让出 CPU 后均继续执行，输出 `yield pass.` |
+| `exit`、`badarg` | 验证退出码、重复等待和非法参数，输出 `exit pass.`、`badarg pass.` |
+| `testbss` | 零值检查通过，程序故意越界写后产生 `scause=0xf`，父进程回收 |
+| `spin` | `kill returns 0`、`wait returns 0`、`spin may pass.` |
+| `waitkill` | `kill parent ok.`、`kill child1 ok.`，`initproc` 收完被移交的子进程 |
+
+八次启动均输出 `all user-mode processes have quit.` 和 `init check memory pass.`。
+
 ### 正式工程构建与评分状态
 
 | 命令 | 结果 | 结果范围 |
 |------|------|----------|
-|  |  |  |
-|  |  |  |
+| WSL 中运行 `make -j4` | 源码编译通过，最终链接缺少 `do_fork` | 当前正式工作区，待模块三合入 |
 
 ---
 
@@ -286,6 +334,16 @@ init check memory pass.
 #### 重要但未在本次负责范围中实现或验证的知识点
 
 课程框架在装载时分配程序和用户栈所需的物理页。按需分页、页面置换、写时复制和多核页表同步属于更完整的虚拟内存管理。
+
+#### 功能模块四对应的知识点
+
+| 实验中的内容 | 对应的 OS 原理 |
+|--------------|----------------|
+| `PROC_ZOMBIE` 与 `do_wait()` | 退出分为两个阶段。进程先释放地址空间，父进程再收取退出状态并释放控制块和内核栈。 |
+| `WT_CHILD`、`WT_INTERRUPTED` | 把检查条件和置睡眠放在同一临界区，避免漏掉唤醒。可中断等待允许 `kill()` 让目标提前离开等待状态。 |
+| `need_resched` | `yield()` 由进程主动请求调度，时钟中断为一直执行的用户进程提供抢占点。 |
+
+在通用操作系统中，调度器可以根据优先级和运行队列选择下一任务。本实验只在全局进程链表中依次寻找可运行进程。按需分页在这里也没有实现，它与本实验直接分配用户页的区别见 Challenge 第 2 题。
 
 ### AI 协作开发的经验
 
