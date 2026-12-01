@@ -211,9 +211,44 @@ out:
     return ret;
 }
 
-//lab5 function3 YOUR CODE 
+//lab5 function3: duplicate the layout and mappings of a user address space
+int dup_mmap(struct mm_struct *to, struct mm_struct *from)
+{
+    list_entry_t *head = &from->mmap_list;
+    for (list_entry_t *entry = list_next(head); entry != head; entry = list_next(entry))
+    {
+        struct vma_struct *source = le2vma(entry, list_link);
+        struct vma_struct *vma = vma_create(source->vm_start, source->vm_end, source->vm_flags);
+        if (vma == NULL)
+        {
+            return -E_NO_MEM;
+        }
+        insert_vma_struct(to, vma);
+        int ret = copy_range(to->pgdir, from->pgdir, vma->vm_start, vma->vm_end, 0);
+        if (ret != 0)
+        {
+            return ret;
+        }
+    }
 
-
+    // The child is still private to fork. If preparation failed, only its
+    // mappings need removal and every parent permission is still intact.
+    for (list_entry_t *entry = list_next(head); entry != head; entry = list_next(entry))
+    {
+        struct vma_struct *vma = le2vma(entry, list_link);
+        for (uintptr_t addr = vma->vm_start; addr < vma->vm_end; addr += PGSIZE)
+        {
+            pte_t *pte = get_pte(from->pgdir, addr, 0);
+            uint32_t writable_user = PTE_V | PTE_U | PTE_W;
+            if (pte != NULL && (*pte & writable_user) == writable_user)
+            {
+                *pte = (*pte & ~PTE_W) | PTE_COW;
+                tlb_invalidate(from->pgdir, addr);
+            }
+        }
+    }
+    return 0;
+}
 
 void exit_mmap(struct mm_struct *mm)
 {
@@ -242,11 +277,58 @@ bool copy_from_user(struct mm_struct *mm, void *dst, const void *src, size_t len
     return 1;
 }
 
+bool cow_handle_fault(struct mm_struct *mm, uintptr_t addr)
+{
+    if (mm == NULL || !user_mem_check(mm, addr, 1, 1))
+    {
+        return 0;
+    }
+
+    addr = ROUNDDOWN(addr, PGSIZE);
+    pte_t *entry = get_pte(mm->pgdir, addr, 0);
+    if (!(*entry & PTE_COW))
+    {
+        return 0;
+    }
+
+    struct Page *source = pte2page(*entry);
+    uint32_t perm = (*entry & (PTE_USER | PTE_A | PTE_D)) | PTE_W;
+    if (page_ref(source) == 1)
+    {
+        return page_insert(mm->pgdir, source, addr, perm) == 0;
+    }
+
+    struct Page *page = alloc_page();
+    if (page == NULL)
+    {
+        return 0;
+    }
+    memcpy(page2kva(page), page2kva(source), PGSIZE);
+    if (page_insert(mm->pgdir, page, addr, perm) != 0)
+    {
+        free_page(page);
+        return 0;
+    }
+    return 1;
+}
+
 bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
 {
     if (!user_mem_check(mm, (uintptr_t)dst, len, 1))
     {
         return 0;
+    }
+    if (mm != NULL)
+    {
+        uintptr_t end = (uintptr_t)dst + len;
+        for (uintptr_t addr = ROUNDDOWN((uintptr_t)dst, PGSIZE); addr < end; addr += PGSIZE)
+        {
+            pte_t *entry = get_pte(mm->pgdir, addr, 0);
+            if ((*entry & PTE_COW) && !cow_handle_fault(mm, addr))
+            {
+                return 0;
+            }
+        }
     }
     memcpy(dst, src, len);
     return 1;
@@ -365,7 +447,7 @@ bool user_mem_check(struct mm_struct *mm, uintptr_t addr, size_t len, bool write
                 }
             }
             uintptr_t limit = vma->vm_end < end ? vma->vm_end : end;
-            uint32_t access = PTE_V | PTE_U | (write ? PTE_W : PTE_R);
+            uint32_t access = PTE_V | PTE_U | PTE_R;
             if (mm->pgdir == NULL)
             {
                 return 0;
@@ -373,7 +455,8 @@ bool user_mem_check(struct mm_struct *mm, uintptr_t addr, size_t len, bool write
             for (uintptr_t page = ROUNDDOWN(start, PGSIZE); page < limit; page += PGSIZE)
             {
                 pte_t *entry = get_pte(mm->pgdir, page, 0);
-                if (entry == NULL || (*entry & access) != access)
+                if (entry == NULL || (*entry & access) != access ||
+                    (write && !(*entry & (PTE_W | PTE_COW))))
                 {
                     return 0;
                 }

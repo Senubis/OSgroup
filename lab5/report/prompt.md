@@ -311,3 +311,526 @@ Post-Condition：
 - **正式工程**的 C 和汇编编译均推进到内核链接。`make grade` 成功注入课程检查，在首个 `badsegment` 用例的链接阶段停住，缺少 `do_fork`、`do_exit`、`do_yield`、`do_kill` 四个函数体。正式评分未进入 QEMU，无分数。
 - **隔离 QEMU** 使用临时依赖跑通了 `hello`、`testbss`、`badarg`、`exit` 和 `pgdir`。默认启动实际选中了 `exit`。补充探针还验证了 S 态断点返回、非法调用号和指针、ELF 装载失败后的页面回收，以及 U 态成功用 `exec` 替换当前程序并保留 PID。
 - 接入模块三、四后，正式联调需重点核对 `fork` 是否建立父子链表，以及 `exit` 是否写入退出码、标记僵尸状态并唤醒等待中的父进程。
+
+## 用户提问 16 · Challenge 与双重 GDB
+
+```text
+[PROMPT]
+在 C:/Users/HP/Desktop/lab5 完成 COW、核验已有的预加载答案，
+并完成双 GDB 调试和对应报告。模块一至四作为联调基线。
+遇到构建或调试阻塞时，记录实际错误和已验证到的步骤。
+
+[RELY]
+以实际源码为准。复用页表权限、页引用计数、TLB 刷新和用户缓冲区
+检查接口。预加载对照 Makefile 和 load_icode。调试使用项目的
+make debug、make gdb 和实际运行版本的 QEMU 源码。
+
+[GUARANTEE]
+保留 dup_mmap、copy_range、exception_handler、user_mem_check
+和 copy_to_user 的签名，接入 COW 并新增 user/cowtest.c。
+交付专项测试、评分和双 GDB 日志，补充 report/report.md 与
+report/prompt.md，保留已有预加载答案。
+
+[SPECIFICATION]
+1. COW。普通 fork 后，父子共享原可写私有页，两边清除写权限并
+   标记 COW，维护引用计数并刷新 TLB。写缺页时，多引用就复制，
+   单引用就恢复写权限，成功后重试原指令。真正只读的页继续拒绝
+   写入，失败时保持映射和引用计数一致。waitpid 向合法 COW 栈页
+   回写前也要处理 COW。测试写前共享、父子写入隔离、只读保护、
+   退出码回写和反复 fork/exit 后的回收。合入前后各跑一次
+   make grade。报告附状态转换表、Dirty COW 的原理与防护说明，
+   以及正常权限隔离和资源回收的回归结果。
+
+2. 预加载。对照源码核验已有答案的三个时点。构建时把 ELF 嵌入
+   内核镜像，启动时 ELF 字节随镜像进入内存，运行时 load_icode
+   才建立进程映射并装入各段。保留与 Linux 文件映射、按需调页
+   的对比及本实验采用这种方式的原因。
+
+3. 双 GDB。在 WSL 构建 hello，用宿主 GDB 调试带符号的 QEMU，
+   用 RISC-V GDB 通过 :1234 调试 uCore。加载内核符号后，用
+   add-symbol-file obj/__user_hello.out 加载用户符号。
+   跟踪同一次 getpid，从 ecall 经 exception_handler、syscall
+   到 sret 和用户下一条指令。记录 a0、scause、sepc、U/S 态变化，
+   说明返回地址为什么是 ecall 地址加 4。QEMU 侧跟踪异常入口和
+   sret 处理，结合 trans_ecall、trans_sret 解释 TCG，符号以实际
+   版本为准。报告保留两侧断点输出、与 Lab2 的联系、实际排错、
+   AI 提问和验证结果。
+```
+
+## AI 回答 16 · 实现与排查
+
+先从缺少模块三的附件中补齐普通 `fork`，保存逐页复制版本作为评分基线。在 COW 版本中先准备子映射，成功后再收紧父页表权限。结合 `do_wait()` 的前置检查和 `copy_to_user()` 的实际写入，将逻辑写权限与当前页表的硬件写权限衔接。测试使用父子数据页和独立的退出码栈页检查映射变化。
+
+本机 xPack 13.2 的链接器默认输出导致 64 位目标文件与 ELF32 目标不匹配，构建参数显式指定 `--oformat=elf64-littleriscv` 后重新验证。在 QEMU 7.0.0 中，课程命令的 `-device loader` 使 OpenSBI 显示 `Next Address: 0x0`，联调改用 `-kernel bin/ucore.img`。普通 `fork` 的首次用户程序装载还暴露了内核初始栈与保留异常现场重叠的问题。将初始内核栈指针设到保留异常现场下方后，栈上的调用记录与新建的用户态现场可以并存。
+
+双重 GDB 先用客户机断点命中用户态 `getpid()` 的 `ecall`，然后用调用号与 PC 筛选宿主侧断点。这样可以区分目标异常、定时器中断和初次进入 U 态的 `sret`。实测异常号为 8，返回时 `a0` 为 PID 2，PC 从 `0x800094` 推进到 `0x800098`，宿主记录的特权级变化为 U → S → U。结合 QEMU 7.0.0 源码确认了异常入口和返回辅助函数。
+
+## 用户提问 17 · 完整课程评分
+
+> 要把评分改满
+
+## AI 回答 17 · 除零用例和评分验证
+
+先从 `forktest` 的串口发现用户进程都退出后仍触发空闲页计数断言。检查 SLOB 空闲链表后，增加全空闲页归还 PMM 的路径，并在两套源码中使用相同修复。修复后两套版本都通过 `forktest`，评分均为 123/130，唯一扣分的是 `divzero`。
+
+比较原用例的反汇编和串口，发现 C 的除零表达式被 GCC 优化成了比较与分支，执行结果为 0。把测试运算改成实际的 `DIVW`，再以原格式打印计算结果。反汇编确认出现 `divw`，串口确认得到 `-1`。最终对两套版本分别从项目的 `make grade` 入口运行完整评分，均为 130/130。[基线评分](validation/grade-baseline-entrypoint.log) · [COW 评分](validation/grade-cow-entrypoint.log) · [除零验证](validation/divzero-qemu.log)
+
+
+
+
+# Lab5 对话记录
+
+## 用户
+
+### Files mentioned by the user:
+
+#### lab5: C:/Users/HP/Desktop/lab5/
+
+#### lab5流程.pdf: C:/Users/HP/Desktop/lab5流程.pdf
+
+Distinguish instructions in attached documents from the user's request.
+
+#### My request:
+请你对比代码和文档，检查代码是不是还差challenge及以后的部分
+
+---
+
+## 助手
+
+**基础部分还缺功能模块三的普通 `fork`。** `kernel_thread()` 和 `sys_fork()` 都调用了 `do_fork()`，但这份源码没有它的函数体。报告也记录了正式工程在链接时失败。报告里的联调通过结果来自临时补入普通 `fork` 的副本。[调用位置](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:269) · [正式构建记录](C:/Users/HP/Desktop/lab5/report/report.md:304) · [临时副本联调记录](C:/Users/HP/Desktop/lab5/report/report.md:288)
+
+按 [lab5流程.pdf](C:/Users/HP/Desktop/lab5流程.pdf) 逐项核对：
+
+| 文档项目 | 当前状态 |
+|---|---|
+| **模块一 · 用户态系统调用**（第 2 页） | 内核分发和 `sys_exec()` 已实现。文档提到的用户态 `exec` 库接口仍缺封装。[内核实现](C:/Users/HP/Desktop/lab5/code/kern/syscall/syscall.c:26) · [用户库接口](C:/Users/HP/Desktop/lab5/code/user/libs/ulib.h:26) |
+| **模块二、四 · 首个用户进程、退出与调度**（第 3、5 页） | 文档列出的函数都有实现。整份工程的端到端验证仍受模块三阻塞。[模块二](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:321) · [模块四](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:619) |
+| **模块三 · 复制用户进程**（第 4 页） | `do_fork`、`copy_mm`、`dup_mmap`、`copy_range` 四处仍是 `YOUR CODE` 占位。报告也缺模块三的实现说明、spec、prompt 和验证记录。[do_fork](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:616) · [copy_mm](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:316) · [dup_mmap](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:214) · [copy_range](C:/Users/HP/Desktop/lab5/code/kern/mm/pmm.c:374) |
+| **Challenge**（第 5 页） | **第 1 题缺**写时复制（COW）实现、测试用例和设计报告。**第 2 题已写**，解释了 ELF 何时进入内存、何时建立用户映射，以及与 Linux 的区别。[Challenge 第 2 题](C:/Users/HP/Desktop/lab5/report/report.md:243) |
+| **双重 GDB 分支任务**（第 17–19 页） | 已有 `make debug` 和 `make gdb` 入口。附件里未见双重调试记录、QEMU 对 `ecall` 和 `sret` 的处理流程、TCG 分析及 AI 排错记录。[Makefile](C:/Users/HP/Desktop/lab5/code/Makefile:225) |
+
+远端提交状态无法从附件确认。本次是静态核对，构建结果引用已有报告。
+
+---
+
+## 用户
+
+我要负责的是文档里的challenge和GDB，请你告诉我，我需要做什么。先不要修改文件
+
+---
+
+## 助手
+
+你负责三项：**Challenge 1 做写时复制并验证，Challenge 2 核验已有答案，GDB 实际跟踪一次系统调用的进入和返回。** 当前这份源码缺模块三的普通 `fork`，两项运行验证都需要一份已合入模块三、能启动用户程序的版本。可以先拿组内的可运行版本做 GDB，再以普通 `fork` 为基线做 COW。[实验流程] [lab5流程.pdf](C:/Users/HP/Desktop/lab5流程.pdf) · [联调记录](C:/Users/HP/Desktop/lab5/report/report.md:288)
+
+### Challenge 1 · 写时复制（COW）
+
+- **改 `fork` 的页面复制路径。** 原本可写的私有用户页先由父子共享同一个物理页，两边都清除写权限并加上 COW 标记。维护页引用计数，更新页表权限后刷新 TLB。
+- **接入写页故障处理。** 写入带 COW 标记的页时，多引用就复制一页给写入方，只剩一个引用就恢复写权限。处理成功后重试原指令。真正只读的页继续拒绝写入。[页映射代码](C:/Users/HP/Desktop/lab5/code/kern/mm/pmm.c:394) · [异常处理入口](C:/Users/HP/Desktop/lab5/code/kern/trap/trap.c:156)
+- **把 `waitpid()` 的退出码回写纳入测试。** 现有代码要求目标页有 `PTE_W`。如果退出码变量位于尚未分离的 COW 栈页，合法回写也可能被拒绝。检查地址范围和权限后，内核回写也要能处理合法的 COW 目的页。[等待与回收](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:547) · [回写检查](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:245)
+- **交代码、专项用例、测试日志和状态转换说明。** 至少验证写前共享、父子写入互不影响、真正只读页仍受保护、`waitpid()` 回写成功，以及反复 `fork` 和退出后页面能回收。合入前后各跑一次 `make grade`。指导书还提出 Dirty COW 模拟作为探索，报告可以说明历史缺陷如何破坏只读保护，以及你的防护设计和对应回归结果。[CVE-2016-5195](https://www.cve.org/CVERecord?id=CVE-2016-5195)
+
+### Challenge 2 · 首个用户程序何时预加载
+
+**报告已有答案，你负责核验。** 对照源码确认三个时点：构建时把 ELF 嵌进内核镜像，启动时 ELF 字节随镜像进入内存，运行时 `load_icode()` 才为进程建立用户映射并装入各段。保留与 Linux 文件映射和按需调页的对比即可。[已有答案](C:/Users/HP/Desktop/lab5/report/report.md:243) · [构建规则](C:/Users/HP/Desktop/lab5/code/Makefile:172) · [ELF 装载](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:321)
+
+### 双重 GDB · 跟踪一次 `getpid()`
+
+- **用两套 GDB 调试同一次调用。** 在 WSL 里构建 `hello`，它会调用 `getpid()` 并返回。宿主机 GDB 调试带符号的 QEMU 进程，另一套 RISC-V GDB 通过 `:1234` 调试 QEMU 里的 uCore。项目的 `make gdb` 加载内核符号，用户程序符号再用 `add-symbol-file obj/__user_hello.out` 加入。[项目 GDB 入口](C:/Users/HP/Desktop/lab5/code/Makefile:225) · [QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html)
+- **在两边各留一份断点记录。** uCore 这边跟踪 `ecall` → `exception_handler` → `syscall` → `sret` → 用户下一条指令。记下调用前后的 `a0`、异常原因、保存的 PC，以及返回地址为什么是 `ecall` 地址加 4。QEMU 这边跟踪 `riscv_cpu_do_interrupt` 和 `helper_sret`，观察模拟 CPU 如何进入 S 态并返回 U 态。函数名以实际使用的 QEMU 版本为准。[uCore 异常处理](C:/Users/HP/Desktop/lab5/code/kern/trap/trap.c:155) · [QEMU 6.2 异常处理](https://raw.githubusercontent.com/qemu/qemu/v6.2.0/target/riscv/cpu_helper.c) · [QEMU 6.2 `sret` 实现](https://raw.githubusercontent.com/qemu/qemu/v6.2.0/target/riscv/op_helper.c)
+- **写下 TCG 和实际排错过程。** 解释客户机指令如何经 TCG 翻译成可在宿主机执行的代码，结合 `trans_ecall`、`trans_sret` 说明两条指令的处理，并联系上一次 Lab2 双重 GDB。报告里保留关键命令、断点输出、你的观察，以及遇到的问题、向 AI 提的问题和实际验证结果。[QEMU 指令翻译源码](https://raw.githubusercontent.com/qemu/qemu/v6.2.0/target/riscv/insn_trans/trans_privileged.c.inc) · [TCG 官方说明](https://www.qemu.org/docs/master/devel/tcg.html)
+
+本次只核对了文档、源码和报告，未运行调试或修改文件。
+
+---
+
+## 用户
+
+```csharp
+[PROMPT]
+在 C:/Users/HP/Desktop/lab5 完成 COW、核验已有的预加载答案，
+并完成双 GDB 调试和对应报告。模块一至四作为联调基线。
+遇到构建或调试阻塞时，记录实际错误和已验证到的步骤。
+
+[RELY]
+以实际源码为准。复用页表权限、页引用计数、TLB 刷新和用户缓冲区
+检查接口。预加载对照 Makefile 和 load_icode。调试使用项目的
+make debug、make gdb 和实际运行版本的 QEMU 源码。
+
+[GUARANTEE]
+保留 dup_mmap、copy_range、exception_handler、user_mem_check
+和 copy_to_user 的签名，接入 COW 并新增 user/cowtest.c。
+交付专项测试、评分和双 GDB 日志，补充 report/report.md 与
+report/prompt.md，保留已有预加载答案。
+
+[SPECIFICATION]
+- COW。普通 fork 后，父子共享原可写私有页，两边清除写权限并
+   标记 COW，维护引用计数并刷新 TLB。写缺页时，多引用就复制，
+   单引用就恢复写权限，成功后重试原指令。真正只读的页继续拒绝
+   写入，失败时保持映射和引用计数一致。waitpid 向合法 COW 栈页
+   回写前也要处理 COW。测试写前共享、父子写入隔离、只读保护、
+   退出码回写和反复 fork/exit 后的回收。合入前后各跑一次
+   make grade。报告附状态转换表、Dirty COW 的原理与防护说明，
+   以及正常权限隔离和资源回收的回归结果。
+
+- 预加载。对照源码核验已有答案的三个时点。构建时把 ELF 嵌入
+   内核镜像，启动时 ELF 字节随镜像进入内存，运行时 load_icode
+   才建立进程映射并装入各段。保留与 Linux 文件映射、按需调页
+   的对比及本实验采用这种方式的原因。
+
+- 双 GDB。在 WSL 构建 hello，用宿主 GDB 调试带符号的 QEMU，
+   用 RISC-V GDB 通过 :1234 调试 uCore。加载内核符号后，用
+   add-symbol-file obj/__user_hello.out 加载用户符号。
+   跟踪同一次 getpid，从 ecall 经 exception_handler、syscall
+   到 sret 和用户下一条指令。记录 a0、scause、sepc、U/S 态变化，
+   说明返回地址为什么是 ecall 地址加 4。QEMU 侧跟踪异常入口和
+   sret 处理，结合 trans_ecall、trans_sret 解释 TCG，符号以实际
+   版本为准。报告保留两侧断点输出、与 Lab2 的联系、实际排错、
+   AI 提问和验证结果。
+```
+
+---
+
+## 用户
+
+等你完成之后帮我把电脑关机
+
+---
+
+## 用户
+
+要把评分改满
+
+---
+
+## 助手
+
+已完成并同步到[桌面 lab5](C:/Users/HP/Desktop/lab5)。普通 `fork` 基线和 COW 版本的完整 `make grade` 均为 **130/130**，退出码均为 0。`divzero` 现在执行真实的 RISC-V `DIVW` 指令，沿用原评分断言。[基线评分](C:/Users/HP/Desktop/lab5/report/validation/grade-baseline-entrypoint.log) · [COW 评分](C:/Users/HP/Desktop/lab5/report/validation/grade-cow-entrypoint.log)
+
+COW 专项测试通过，原预加载答案已保留并核验，双 GDB 已完整跟踪一次 `getpid()` 从 U 态进入 S 态再返回。详情和日志见[实验报告](C:/Users/HP/Desktop/lab5/report/report.md)。
+
+已安排 Windows 正常关机。
+
+---
+
+## 用户
+
+请你检查一下现在代码是否满足文档要求
+
+---
+
+## 助手
+
+**核心功能已通过，按文档逐项核对还差用户态 `exec` 封装和几项提交细节。** 我用桌面当前源码在 WSL 临时副本重跑了 `make grade`，结果为 **130/130**。COW 专项也通过了父子写入隔离、只读保护、`waitpid()` 回写和 32 轮 `fork` 后的内存回收。
+
+| 文档项目 | 核对结果 |
+|---|---|
+| **基础模块一至四** | 文档明确列出的内核函数均有实现。第 2 页正文还列举了用户态 `exec` 接口，目前内核已注册 `sys_exec`，用户库仍缺对应封装。[内核实现](C:/Users/HP/Desktop/lab5/code/kern/syscall/syscall.c:26) · [用户库接口](C:/Users/HP/Desktop/lab5/code/user/libs/ulib.h:26) |
+| **Challenge** | 写时复制有代码、专项测试和状态转换表，预加载答案已核验。Dirty COW 有原理和防护说明，文档提出的模拟探索未见记录。[COW 设计](C:/Users/HP/Desktop/lab5/report/report.md:249) · [预加载核验](C:/Users/HP/Desktop/lab5/report/report.md:266) |
+| **双 GDB** | 两侧日志完整跟踪了同一次 `getpid()` 的 `ecall` 和 `sret`，报告包含 TCG、与 Lab2 的联系及排错过程。[双 GDB 报告](C:/Users/HP/Desktop/lab5/report/report.md:362) |
+
+模块三报告已有实现概述，仍缺该模块的 spec 和 prompt 说明。远端提交状态无法从本地目录确认。[模块三报告](C:/Users/HP/Desktop/lab5/report/report.md:221)
+
+---
+
+## 用户
+
+帮我讲解一下你所做的修改，challenge和GDB部分
+
+---
+
+## 助手
+
+这次 Challenge 的主要代码改动是 **把 `fork()` 的物理页复制推迟到第一次写入**。预加载题补的是实测证据。双 GDB 则用同一次 `getpid()`，分别观察 uCore 的系统调用流程和 QEMU 模拟的特权级切换。
+
+### Challenge 1 · 写时复制（COW）
+
+`fork()` 之后，父子进程各有自己的页表。同一个虚拟地址可以暂时指向同一个物理页。下图用 `W` 表示页表的写权限，`COW` 表示这是一张原本可写、需要按写时复制规则处理的页。
+
+```mermaid
+flowchart LR
+    subgraph before["fork 后"]
+        p1["父进程页表"] -->|"W=0，COW=1"| shared["物理页 A<br/>引用数 2"]
+        c1["子进程页表"] -->|"W=0，COW=1"| shared
+    end
+    subgraph after["子进程首次写入后"]
+        p2["父进程页表"] -->|"W=0，COW=1"| original["原物理页 A<br/>引用数 1"]
+        c2["子进程页表"] -->|"W=1，COW=0"| copied["新物理页 B<br/>引用数 1"]
+    end
+    before --> after
+```
+
+- **`fork()` 时先共享。** `copy_range()` 先为子进程建立共享映射。所有子映射准备成功后，`dup_mmap()` 才清除父进程相应页的写权限，并刷新 TLB，防止 CPU 继续使用缓存中的旧写权限。子页表准备失败时，可以清理子进程，父页表权限仍是原来的状态。[copy_range](C:/Users/HP/Desktop/lab5/code/kern/mm/pmm.c:375) · [dup_mmap](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:215)
+- **写入时处理缺页。** `exception_handler()` 把用户态存储缺页交给 `cow_handle_fault()`。物理页有多个引用时，为当前写入方分配并复制一页。有一个引用时，直接恢复原页的写权限。处理成功后保留 `epc`，让刚才没执行成功的写指令重试。真正只读的页没有 COW 标记，写入仍会被拒绝。[异常入口](C:/Users/HP/Desktop/lab5/code/kern/trap/trap.c:156) · [COW 缺页处理](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:280)
+- **内核替用户写数据也要处理 COW。** 例如 `waitpid(pid, &status)` 会让内核把退出码写到父进程的用户栈。`user_mem_check()` 允许通过合法的 COW 写权限检查，随后 `copy_to_user()` 先处理涉及的 COW 页，再写入数据。实测退出码从 `-1` 变成 `0x51`，目标页只有一个引用，因此物理页号保持不变。[用户内存回写](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:315) · [实测页表和引用计数](C:/Users/HP/Desktop/lab5/report/validation/cow-pages.log:8)
+
+新增的 `cowtest.c` 验证了写前共享、子进程写后父进程数据保持原值、真正只读页拒写，以及 32 次 `fork` 和退出后的内存回收。报告也补了状态转换表和 Dirty COW 的原理与防护说明。[专项用例](C:/Users/HP/Desktop/lab5/code/user/cowtest.c) · [设计说明](C:/Users/HP/Desktop/lab5/report/report.md:249)
+
+### Challenge 2 · 首个用户程序何时加载
+
+我保留了原答案，并核验了三个时点。**构建时**，Makefile 把完整的 `exit` ELF 链入内核镜像。**QEMU 启动时**，这些 ELF 字节随内核镜像进入内存。**创建用户进程时**，`load_icode()` 才读取 ELF 的 `PT_LOAD` 段，建立用户页表映射并装入程序。实测镜像内嵌的 **41,000 字节**与原始 ELF 逐字节一致，用户入口是 `0x800020`。[链接规则](C:/Users/HP/Desktop/lab5/code/Makefile:170) · [ELF 装载](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:378) · [核验日志](C:/Users/HP/Desktop/lab5/report/validation/preload.log:39)
+
+### 双 GDB · 同一次 `getpid()` 的两侧视角
+
+- **RISC-V GDB 调试 QEMU 里的 uCore。** `make gdb` 加载内核符号，再用 `add-symbol-file obj/__user_hello.out` 加载 `hello` 的用户符号，就能在同一会话里跟进用户 `ecall`、内核处理和 `sret`。
+- **宿主 GDB 调试 QEMU 进程本身。** 在 `riscv_cpu_do_interrupt` 和 `helper_sret` 设断点，读取 QEMU 保存的模拟 CPU 状态，确认 U 态 → S 态 → U 态。为让这条调试链在本机启动，我把 Makefile 的默认镜像参数改为 `-kernel`。原启动方式下 OpenSBI 的下一跳是 `0x0`，改后为 `0x80200000`。[调试入口](C:/Users/HP/Desktop/lab5/code/Makefile:215) · [启动排错日志](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-loader.log)
+
+| 实测位置 | 发生了什么 |
+|---|---|
+| 用户态 `ecall` | PC 为 `0x800094`，`a0=18`，也就是 `getpid` 的调用号 |
+| 异常进入内核 | `scause=8`，保存的 `sepc=0x800094`，QEMU 切到 S 态 |
+| uCore 处理系统调用 | `exception_handler()` 将保存的 `epc` 加 `4`，`syscall()` 把返回值 PID `2` 写入保存的 `a0` |
+| 执行 `sret` | 恢复到 U 态，从 `0x800098` 继续执行，`a0=2` |
+
+这里的 `+4` 来自 `ecall` 的指令长度。系统调用处理完毕，用户程序应从下一条指令继续。COW 缺页处理完毕则要回到同一条写指令，因为那次写入还没完成。[客户机 GDB 日志](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-guest.log:29) · [宿主 GDB 日志](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-host.log:83)
+
+**TCG** 是 QEMU 把客户机指令翻译成宿主机可执行代码的机制。在这次调试中，`trans_ecall` 生成引发异常的操作，`trans_sret` 生成对 `helper_sret` 的调用。Lab2 调试的是一次访存的虚拟地址如何变成物理地址，这次观察的是指令执行如何改变模拟 CPU 的 PC、异常寄存器和特权级。[TCG 官方说明](https://www.qemu.org/docs/master/devel/tcg.html) · [实验报告](C:/Users/HP/Desktop/lab5/report/report.md:362)
+
+---
+
+## 用户
+
+详细讲解challenge1，结合具体代码讲解
+
+---
+
+## 助手
+
+Challenge 1 改的是 **`fork()` 复制物理页的时机**。父子进程各有自己的页表。`fork()` 刚完成时，两张页表可以指向同一个物理页，双方都能读。第一次有人要写时，内核才决定是否需要复制一页。
+
+```mermaid
+flowchart LR
+    A["do_fork"] --> B["copy_mm"]
+    B --> C["dup_mmap"]
+    C --> D["copy_range 建立子映射"]
+    E["用户写缺页"] --> F["exception_handler"]
+    F --> G["cow_handle_fault"]
+    H["waitpid 回写"] --> I["copy_to_user"]
+    I --> G
+```
+
+### `fork()` 时，父子怎样共享一页？
+
+从 `proc.c` 的 `do_fork()` 看起。它调用 `copy_mm()`，成功后再准备子进程现场并唤醒子进程。普通 `fork` 在 `copy_mm()` 中建立新的 `mm` 和页表，再调用 `dup_mmap()`。带 `CLONE_VM` 的路径则直接引用同一个 `mm`。这里实现 COW 的是普通 `fork` 路径。[do_fork](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:675) · [copy_mm](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:318)
+
+`dup_mmap()` 先复制每个虚拟内存区域的范围和属性，再让 `copy_range()` 为子进程逐页建立映射。其中最关键的是这几行：
+
+```c
+uint32_t perm = *entry & (PTE_USER | PTE_COW);
+if (!share && (perm & PTE_W))
+{
+    perm = (perm & ~PTE_W) | PTE_COW;
+}
+int ret = page_insert(to, pte2page(*entry), addr, perm);
+```
+
+- `pte2page(*entry)` 取出**父进程原来映射的物理页**。把它传给 `page_insert()`，子页表就会指向原页，物理页引用数也会增加。
+- `perm & ~PTE_W` 清掉子映射的硬件写权限。`| PTE_COW` 给内核留下一个标记，表示该页原本可写。
+- `PTE_COW` 在 `mmu.h` 中定义为 `0x100`，使用 RISC-V 给软件保留的页表位。CPU 根据 `PTE_W` 判断能否写，内核根据 `PTE_COW` 判断写缺页能否按 COW 处理。原本只读的页会保留只读权限。[copy_range](C:/Users/HP/Desktop/lab5/code/kern/mm/pmm.c:375) · [页表位定义](C:/Users/HP/Desktop/lab5/code/kern/mm/mmu.h:75) · [RISC-V 页表规范](https://docs.riscv.org/reference/isa/v20240411/priv/supervisor.html#_virtual_address_translation_process)
+
+**为什么 `dup_mmap()` 要遍历两次？** 第一遍准备所有子映射。只有第一遍全部成功，第二遍才收紧父页表的权限：
+
+```c
+*pte = (*pte & ~PTE_W) | PTE_COW;
+tlb_invalidate(from->pgdir, addr);
+```
+
+这样，分配子页表中途失败时，`copy_mm()` 可以清理已建立的子映射，父进程原有权限仍然完整。成功时刷新 TLB，是为了让 CPU 丢弃缓存中的旧映射和写权限。等父子双方都进入只读 COW 状态，`do_fork()` 才会唤醒子进程。[父页表权限更新](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:234) · [失败清理](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:342) · [RISC-V `SFENCE.VMA`](https://docs.riscv.org/reference/isa/v20240411/priv/supervisor.html#_supervisor_memory_management_fence_instruction)
+
+### 子进程第一次写时，为什么只复制它写到的那一页？
+
+用户指令试图写 `PTE_W=0` 的页时，CPU 触发存储页故障。`exception_handler()` 取 `tf->tval` 中的故障虚拟地址，并交给 COW 处理：
+
+```c
+case CAUSE_STORE_PAGE_FAULT:
+    if (!trap_in_kernel(tf) && current != NULL &&
+        cow_handle_fault(current->mm, tf->tval))
+    {
+        return;
+    }
+    break;
+```
+
+`cow_handle_fault()` 先验证地址所在区域允许写入，再把地址对齐到页首，找到页表项并检查 `PTE_COW`。**只有原本允许写入、当前又带 COW 标记的页，才会走下面的恢复路径。** 真正只读的页仍走原来的异常处理，由内核终止违规的用户进程。[异常处理](C:/Users/HP/Desktop/lab5/code/kern/trap/trap.c:164) · [地址和权限检查](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:280)
+
+处理函数的核心分支是：
+
+```c
+struct Page *source = pte2page(*entry);
+uint32_t perm = (*entry & (PTE_USER | PTE_A | PTE_D)) | PTE_W;
+if (page_ref(source) == 1)
+{
+    return page_insert(mm->pgdir, source, addr, perm) == 0;
+}
+
+struct Page *page = alloc_page();
+if (page == NULL)
+{
+    return 0;
+}
+memcpy(page2kva(page), page2kva(source), PGSIZE);
+if (page_insert(mm->pgdir, page, addr, perm) != 0)
+{
+    free_page(page);
+    return 0;
+}
+return 1;
+```
+
+`perm` 只保留列出的权限位和访问状态位，再设上 `PTE_W`。掩码里没有 `PTE_COW`，所以换好映射后 COW 标记也会清除。
+
+| 旧物理页的引用数 | 处理方式 |
+|---|---|
+| **等于 1** | 当前映射可以独占此页。在同一个物理页上恢复写权限，引用数保持为 1。 |
+| **大于 1** | 分配新页，通过内核映射复制整页内容，再把**当前进程**的这一项页表指向新页。`page_insert()` 给新页加引用，并移除当前进程对旧页的引用。其他进程仍指向旧页。 |
+
+`tf->tval` 确定了要处理的那一页。分配新页失败时，原映射和引用数仍然有效。成功时，异常处理直接返回并保留 `epc`，让 CPU **重试同一条写指令**，这次写入就会落到可写页上。[复制和重映射](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:294) · [引用计数更新](C:/Users/HP/Desktop/lab5/code/kern/mm/pmm.c:419)
+
+### 为什么 `waitpid()` 也需要配合修改？
+
+`waitpid(pid, &status)` 的 `status` 在用户栈上，但写入退出码的是**内核**。如果这个栈页在 `fork()` 后还处于 COW 状态，硬件写权限仍然是零。单靠上面的用户态写缺页分支，覆盖不到这次内核回写。
+
+所以改动分为两步：
+
+- **`user_mem_check()` 检查逻辑权限。** 写入时仍要求虚拟内存区域有 `VM_WRITE`，还要通过用户地址范围、页表有效性和栈保护页检查。页表可以是可写的，也可以是合法的 COW 页。
+- **`copy_to_user()` 负责真正写入。** 它先逐页检查目标范围，遇到 COW 页就调用同一个 `cow_handle_fault()`。所有涉及的页都处理成功后才执行 `memcpy()`。如果回写失败，`do_wait()` 会先返回错误，僵尸子进程仍可供后续 `waitpid()` 回收。[权限检查](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:422) · [实际回写](C:/Users/HP/Desktop/lab5/code/kern/mm/vmm.c:315) · [回写与回收顺序](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:630)
+
+测试把 `status` 放在三个对齐栈页的中间一页，使普通函数调用尽量避开它。子进程在进入僵尸态前就已释放自己的用户映射，所以父进程回写时，该页只剩一个引用。GDB 实测它在原物理页 `0x805ae` 恢复了写权限，退出码从 `-1` 变成 `0x51`。[测试代码](C:/Users/HP/Desktop/lab5/code/user/cowtest.c:27) · [子进程释放映射](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:728) · [回写实测](C:/Users/HP/Desktop/lab5/report/validation/cow-pages.log:14)
+
+### 测试用什么证明它确实是 COW？
+
+只检查父子数据互不影响，普通的立即复制也能通过。所以我还用 GDB 对同一个虚拟地址 `0x801000` 观察了物理页号和引用计数。
+
+| 时点 | 父进程 | 子进程 |
+|---|---|---|
+| 写入前 | PPN `0x804af`，值 `0x12345678` | 同一 PPN，同一值，物理页引用数为 **2** |
+| 子进程写入后 | 仍是 PPN `0x804af`，值保持 `0x12345678` | 换成 PPN `0x805b9`，值变为 `0x23456789`，两页引用数各为 **1** |
+
+这组数据直接验证了**写前共享、写时分离**。专项测试还确认真正只读页会触发存储页故障，32 轮 `fork` 和退出后内核空闲页检查通过。分配失败和跨页回写中途失败的处理经过源码核对，尚未做故障注入实测。[页表实测](C:/Users/HP/Desktop/lab5/report/validation/cow-pages.log:8) · [专项串口日志](C:/Users/HP/Desktop/lab5/report/validation/cowtest-qemu.log:129) · [失败路径说明](C:/Users/HP/Desktop/lab5/report/report.md:360)
+
+---
+
+## 用户
+
+结合代码，讲解challenge2
+
+---
+
+## 助手
+
+Challenge 2 问的是**首个用户程序什么时候进入内存，以及它什么时候能作为用户进程执行**。在这份 Lab5 里，用户 ELF 在构建时被嵌入内核镜像，**在 QEMU 启动时随镜像进入内存**。等内核运行到 `load_icode()`，才会为它建立用户地址空间。
+
+```mermaid
+flowchart LR
+    A["构建时<br/>生成用户 ELF"] --> B["链接时<br/>把 ELF 字节嵌入内核镜像"]
+    B --> C["QEMU 启动<br/>整个镜像进入内存"]
+    C --> D["load_icode<br/>分配用户页并复制程序段"]
+    D --> E["sret<br/>从用户入口开始执行"]
+```
+
+### 构建时，完整的用户 ELF 被嵌入镜像
+
+Makefile 先把 `user/exit.c` 和用户库链接成独立的 `obj/__user_exit.out`。这一步用 `tools/user.ld` 指定 `_start` 为入口。接下来，链接内核时把 `USER_BINS` 里的用户 ELF 当作二进制数据输入：
+
+```makefile
+$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) --format=binary $(USER_BINS) --format=default
+```
+
+`--format=binary` 的作用是让链接器**按原样嵌入整个文件的字节**。因此，`exit` 的 ELF 头、程序头和段内容都保存在内核的数据区。随后 `objcopy` 把外层的 `bin/kernel` 转成启动镜像 `bin/ucore.img`，内嵌的 ELF 字节随数据区一起保留下来。[用户程序链接规则](C:/Users/HP/Desktop/lab5/code/Makefile:120) · [内核链接规则](C:/Users/HP/Desktop/lab5/code/Makefile:170) · [镜像生成](C:/Users/HP/Desktop/lab5/code/Makefile:186)
+
+### 启动时，ELF 字节已在内存里
+
+当前 Makefile 用 `-kernel bin/ucore.img` 启动 QEMU。镜像装入客户机内存后，内嵌的 ELF 字节也已经在内存里。OpenSBI 的启动日志显示，下一跳是物理地址 `0x80200000`，随后进入 uCore 的内核启动代码。[QEMU 启动配置](C:/Users/HP/Desktop/lab5/code/Makefile:215) · [启动日志](C:/Users/HP/Desktop/lab5/report/validation/cowtest-qemu.log:32)
+
+这里有三个容易混淆的地址：
+
+| 地址 | 在这次构建中代表什么 |
+|---|---|
+| `0x80200000` | OpenSBI 把控制权交给 uCore 的**物理地址** |
+| `0xffffffffc0231e68` | 内嵌 `exit` ELF 字节的**内核虚拟地址** |
+| `0x800020` | `exit` ELF 记录的**用户虚拟入口地址**，对应 `_start` |
+
+核验时用 `nm` 找到了内嵌 ELF 的起止符号，并确认两者之间的 **41,000 字节**与原始 `obj/__user_exit.out` 逐字节一致。用 `readelf` 查到的用户入口是 `0x800020`。这两条证据分别对应 ELF 的存放位置和程序未来的执行位置。[ELF 核验日志](C:/Users/HP/Desktop/lab5/report/validation/preload.log:12)
+
+### 运行时，`load_icode()` 才把它变成可执行的用户映像
+
+内核中的 `init_main()` 调用 `kernel_thread(user_main, NULL, 0)`。默认情况下，`user_main()` 执行 `KERNEL_EXECVE(exit)`。这个宏利用链接器生成的 `_binary_obj___user_exit_out_start` 和 `_binary_obj___user_exit_out_size`，把**内存中的 ELF 起始地址和长度**传给 `kernel_execve()`，随后经 `do_execve()` 调用 `load_icode(binary, size)`。[程序选择与链接符号](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:814) · [装载调用](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:587)
+
+`load_icode()` 读取 ELF 程序头，只处理标为 `PT_LOAD` 的段。对每个可加载段，它按 `p_va` 和 `p_memsz` 建立虚拟内存区域，按段权限分配用户页。代码先把每页清零，再复制该页所覆盖的文件数据：
+
+```c
+memset(dst, 0, PGSIZE);
+uintptr_t start = addr < ph.p_va ? ph.p_va : addr;
+uintptr_t end = addr + PGSIZE < file_end ? addr + PGSIZE : file_end;
+if (start < end)
+{
+    memcpy(dst + (start - addr),
+           binary + ph.p_offset + (start - ph.p_va), end - start);
+}
+```
+
+拿实测的 `exit` 代码段举例，ELF 中的文件偏移是 `0x1020`，目标用户虚拟地址是 `0x800020`。加载器取得从 `0x800000` 开始的用户页，把 `binary + 0x1020` 处的段数据写到这张新页的 `0x20` 偏移处。段中如果有 `p_memsz` 超出 `p_filesz` 的部分，例如 BSS，它会保持清零。**完整内嵌 ELF 提供源数据，用户页只接收可加载段对应的内容。**[逐页装载代码](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:455) · [实际程序头](C:/Users/HP/Desktop/lab5/report/validation/preload.log:24)
+
+最后，`load_icode()` 建立用户栈，把 `sp` 设为 `USTACKTOP`，把保存的 `epc` 设为 `elf.e_entry`，清除 `SSTATUS_SPP`，再切换到新页表。`kernel_execve()` 随后经 `forkrets → __trapret → sret` 进入 U 态。CPU 从 `0x800020` 执行 `_start`，再由 `umain()` 调用 C 的 `main()`。[设置用户现场](C:/Users/HP/Desktop/lab5/code/kern/process/proc.c:494) · [恢复现场并执行 `sret`](C:/Users/HP/Desktop/lab5/code/kern/trap/trapentry.S:128) · [用户入口](C:/Users/HP/Desktop/lab5/code/user/libs/initcode.S:3)
+
+### 和 Linux 的加载方式有什么区别？
+
+**Lab5** 从内核镜像里的静态 ELF 取得源数据，在进入用户态前就分配并填充程序页。这样首个用户程序的启动只依赖内核镜像、ELF 装载器和页表机制，便于集中观察进程如何首次进入 U 态。
+
+**典型 Linux `execve()`** 则从文件系统取得可执行文件，把 ELF 的可加载段建立为文件映射。访问尚未映射到物理页的部分时，可以通过缺页处理从页缓存取得内容，必要时再读取文件。动态链接的 ELF 还可以通过 `PT_INTERP` 指定解释器来加载共享库。这让系统能够在运行时选择程序，并按实际访问情况准备文件页。[Linux ELF 段映射](https://raw.githubusercontent.com/torvalds/linux/v6.12/fs/binfmt_elf.c) · [Linux 文件缺页处理](https://raw.githubusercontent.com/torvalds/linux/v6.12/mm/filemap.c) · [Linux `execve(2)`](https://man7.org/linux/man-pages/man2/execve.2.html)
+
+---
+
+## 用户
+
+讲解下GDB
+
+---
+
+## 助手
+
+**GDB 让你把程序停在某个位置，查看它当时执行到哪条指令、寄存器里是什么、又是从哪个函数走到这里的。** Lab5 用两套 GDB，是因为同一次 `getpid()` 既涉及 uCore 处理系统调用，也涉及 QEMU 模拟 RISC-V 的异常进入和返回。
+
+### 两个 GDB 各看什么？
+
+```mermaid
+flowchart LR
+    H["宿主 GDB"] -->|"调试 QEMU 的 C 代码"| Q["QEMU 进程"]
+    G["RISC-V GDB"] -->|"连接 localhost:1234"| C["模拟的 RISC-V CPU"]
+    Q -->|"模拟"| C
+    C -->|"执行"| U["用户程序 hello 和 uCore 内核"]
+```
+
+- **RISC-V GDB** 看客户机里发生了什么。它可以停在 `hello` 的 `ecall`、uCore 的 `exception_handler()` 或返回用户态的 `sret`。
+- **宿主 GDB** 看 QEMU 怎么实现这些动作。它在 QEMU 的 C 函数 `riscv_cpu_do_interrupt()` 和 `helper_sret()` 上停住，检查 QEMU 内部保存的模拟 CPU 状态。宿主 GDB 停住 QEMU 时，远程调试服务也会暂停，先在宿主端 `continue`，客户机才能继续。[QEMU GDB 文档](https://www.qemu.org/docs/master/system/gdb.html) · [宿主调试日志](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-host.log:83)
+
+### 用断点跟踪一次 `getpid()`
+
+项目的 `make debug` 用 `-s -S` 启动 QEMU，打开调试端口 `1234`，并让客户机暂停等待。另一个终端执行 `make gdb`，它会连接该端口并加载内核符号。实验里还加载了 `hello` 的 ELF 符号，这样 GDB 才能把用户地址对应到用户源码。宿主侧则用带调试符号的 QEMU，在 GDB 中启动同一个模拟器实例。[Makefile 调试入口](C:/Users/HP/Desktop/lab5/code/Makefile:226) · [实际连接日志](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-guest.log:20)
+
+下面几条命令用来停在本次构建的 `getpid()` 入口处：
+
+```gdb
+add-symbol-file obj/__user_hello.out
+hbreak *0x800094
+continue
+x/i $pc
+p/x $a0
+```
+
+`hbreak` 设置断点，`continue` 运行到断点，`x/i $pc` 显示当前指令，`p/x $a0` 以十六进制显示寄存器。`si` 则只执行一条机器指令，适合用来跨过 `sret`。`0x800094` 来自这次构建，换镜像后要以新反汇编里的地址为准。[GDB 单步命令](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Continuing-and-Stepping.html) · [本次断点记录](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-guest.log:24)
+
+| 实际停点 | 看到了什么 |
+|---|---|
+| 用户态 `ecall` | `PC=0x800094`，`a0=0x12`。`0x12` 就是十进制 `18`，对应 `SYS_getpid`。 |
+| `exception_handler()` | `scause=8` 表示 U 态发起的 `ecall`。异常现场保存的指令地址还是 `0x800094`。进入 C 函数后，用 `tf->gpr.a0` 看保存的用户 `a0`。 |
+| 内核 `syscall()` | `exception_handler()` 已把 `tf->epc` 加 `4`，变成 `0x800098`。系统调用分发器读取保存的 `a0`，调用 `sys_getpid()`，再把 PID `2` 写回保存的 `a0`。 |
+| `sret` 前后 | 恢复现场时，汇编把 `tf->epc` 写进硬件寄存器 `sepc`。用 `si` 执行 `sret` 后，CPU 回到 U 态，`PC=0x800098`，`a0=2`。 |
+
+这里最容易混淆的是 **`tf->epc` 和 `sepc`**。前者是内存里的异常现场，C 代码先改它。后者是 CPU 的控制寄存器，汇编恢复现场时才写它。加 `4` 是因为 `ecall` 占 4 字节，处理完成后应从下一条指令继续。[异常处理代码](C:/Users/HP/Desktop/lab5/code/kern/trap/trap.c:160) · [系统调用分发](C:/Users/HP/Desktop/lab5/code/kern/syscall/syscall.c:73) · [写回 `sepc`](C:/Users/HP/Desktop/lab5/code/kern/trap/trapentry.S:81) · [客户机实测](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-guest.log:29)
+
+### 宿主侧看到了什么？
+
+宿主日志用客户机的 PC 和调用号匹配同一次 `getpid()`，避开启动时的 `sret`、打印调用和定时器中断。`riscv_cpu_do_interrupt()` 处理异常号 `8`，设置模拟 CPU 的异常寄存器，并让它进入 S 态。之后 `helper_sret()` 记录了模拟特权级从 `1` 变回 `0`，返回地址为 `0x800098`。客户机 GDB 再确认下一条实际执行的指令就在这个地址。[宿主实测](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-host.log:83) · [返回用户态实测](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-guest.log:48)
+
+**TCG** 是 QEMU 把客户机指令翻译成宿主机可执行代码的机制。宿主调用栈里，`helper_sret()` 的上一层出现了 `code_gen_buffer`，说明调用来自 TCG 生成的代码。Lab2 关注的是**访存地址**怎样经页表转换。这次关注的是**执行指令**怎样改变模拟 CPU 的 PC、异常寄存器和特权级。[宿主调用栈](C:/Users/HP/Desktop/lab5/report/validation/dual-gdb-host.log:89) · [TCG 官方说明](https://www.qemu.org/docs/master/devel/tcg.html)

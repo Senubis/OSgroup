@@ -1,0 +1,6 @@
+Actual RV64 divide-by-zero verification
+riscv-none-elf-gcc (xPack GNU RISC-V Embedded GCC x86_64) 13.2.0
+QEMU emulator version 7.0.0
+  800530:	02f5c5bb          	divw	a1,a1,a5
+value is -1.
+init check memory pass.

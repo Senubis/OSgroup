@@ -1,0 +1,104 @@
+$ make grade GRADE_TMP=/tmp/codex-lab5-cow-grade-baseline
+riscv-none-elf-gcc (xPack GNU RISC-V Embedded GCC x86_64) 13.2.0
+QEMU emulator version 7.0.0
+lab5 injection complete
+user/testbss.c: In function 'main':
+user/testbss.c:29:13: warning: array subscript 1049600 is above array bounds of 'uint32_t[1048576]' {aka 'unsigned int[1048576]'} [-Warray-bounds=]
+   29 |     bigarray[ARRAYSIZE + 1024] = 0;
+      |     ~~~~~~~~^~~~~~~~~~~~~~~~~~
+user/testbss.c:6:10: note: while referencing 'bigarray'
+    6 | uint32_t bigarray[ARRAYSIZE];
+      |          ^~~~~~~~
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/init/entry.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/init/entry.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/init/init.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/init/init.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/libs/readline.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/libs/readline.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/libs/stdio.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/libs/stdio.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/debug/kdebug.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/debug/kdebug.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/debug/kmonitor.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/debug/kmonitor.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/debug/panic.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/debug/panic.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/driver/clock.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/driver/clock.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/driver/console.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/driver/console.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/driver/dtb.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/driver/dtb.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/driver/intr.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/driver/intr.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/driver/picirq.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/driver/picirq.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/trap/trap.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/trap/trap.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/trap/trapentry.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/trap/trapentry.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/mm/default_pmm.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/mm/default_pmm.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/mm/kmalloc.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/mm/kmalloc.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/mm/pmm.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/mm/pmm.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/mm/vmm.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/mm/vmm.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/process/entry.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/process/entry.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/process/proc.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/process/proc.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/process/switch.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/process/switch.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/schedule/sched.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/schedule/sched.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/syscall/syscall.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/syscall/syscall.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/test/test_lab5.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/kern/test/test_lab5.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/libs/hash.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/libs/hash.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/libs/printfmt.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/libs/printfmt.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/libs/rand.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/libs/rand.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/libs/string.o: ABI is incompatible with that of the selected emulation:
+  target emulation `elf64-littleriscv' does not match `elf32-littleriscv'
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: failed to merge target specific data of file obj/libs/string.o
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: bin/kernel(.text.kern_init): relocation "pic_init+0x0 (type R_RISCV_CALL_PLT)" goes out of range
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: obj/kern/init/init.o: file class ELFCLASS64 incompatible with ELFCLASS32
+/opt/xpack-riscv-none-elf-gcc-13.2.0-2/bin/riscv-none-elf-ld: final link failed: file in wrong format
+gmake[1]: *** [Makefile:174: bin/kernel] Error 1
+gmake[1]: Entering directory '/tmp/codex-lab5-cow-grade-baseline' + cc kern/init/entry.S + cc kern/init/init.c + cc kern/libs/readline.c + cc kern/libs/stdio.c + cc kern/debug/kdebug.c + cc kern/debug/kmonitor.c + cc kern/debug/panic.c + cc kern/driver/clock.c + cc kern/driver/console.c + cc kern/driver/dtb.c + cc kern/driver/intr.c + cc kern/driver/picirq.c + cc kern/trap/trap.c + cc kern/trap/trapentry.S + cc kern/mm/default_pmm.c + cc kern/mm/kmalloc.c + cc kern/mm/pmm.c + cc kern/mm/vmm.c + cc kern/process/entry.S + cc kern/process/proc.c + cc kern/process/switch.S + cc kern/schedule/sched.c + cc kern/syscall/syscall.c + cc kern/test/test_lab5.c + cc libs/hash.c + cc libs/printfmt.c + cc libs/rand.c + cc libs/string.c + cc user/badarg.c + cc user/libs/initcode.S + cc user/libs/panic.c + cc user/libs/stdio.c + cc user/libs/syscall.c + cc user/libs/ulib.c + cc user/libs/umain.c + cc user/badsegment.c + cc user/divzero.c + cc user/exit.c + cc user/faultread.c + cc user/faultreadkernel.c + cc user/forktest.c + cc user/forktree.c + cc user/hello.c + cc user/pgdir.c + cc user/softint.c + cc user/spin.c + cc user/testbss.c + cc user/waitkill.c + cc user/yield.c + ld bin/kernel gmake[1]: Leaving directory '/tmp/codex-lab5-cow-grade-baseline'
+badsegment:              gmake build-badsegment failed
+make: *** [Makefile:272: grade] Error 1
+
+make grade exit: 2

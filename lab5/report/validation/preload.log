@@ -1,0 +1,43 @@
+$ riscv64-unknown-elf-readelf -h -l obj/__user_exit.out
+ELF Header:
+  Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 
+  Class:                             ELF64
+  Data:                              2's complement, little endian
+  Version:                           1 (current)
+  OS/ABI:                            UNIX - System V
+  ABI Version:                       0
+  Type:                              EXEC (Executable file)
+  Machine:                           RISC-V
+  Version:                           0x1
+  Entry point address:               0x800020
+  Start of program headers:          64 (bytes into file)
+  Start of section headers:          39912 (bytes into file)
+  Flags:                             0x5, RVC, double-float ABI
+  Size of this header:               64 (bytes)
+  Size of program headers:           56 (bytes)
+  Number of program headers:         3
+  Size of section headers:           64 (bytes)
+  Number of section headers:         17
+  Section header string table index: 16
+
+Program Headers:
+  Type           Offset             VirtAddr           PhysAddr
+                 FileSiz            MemSiz              Flags  Align
+  RISCV_ATTRIBUT 0x0000000000002004 0x0000000000000000 0x0000000000000000
+                 0x0000000000000053 0x0000000000000000  R      0x1
+  LOAD           0x0000000000001020 0x0000000000800020 0x0000000000800020
+                 0x0000000000000ae8 0x0000000000000ae8  R E    0x1000
+  LOAD           0x0000000000002000 0x0000000000801000 0x0000000000801000
+                 0x0000000000000004 0x0000000000000004  RW     0x1000
+
+ Section to Segment mapping:
+  Segment Sections...
+   00     .riscv.attributes 
+   01     .text .rodata 
+   02     .sdata.magic 
+
+$ riscv64-unknown-elf-nm -an bin/kernel | grep _binary_obj___user_exit_out_
+000000000000a028 A _binary_obj___user_exit_out_size
+ffffffffc0231e68 d _binary_obj___user_exit_out_start
+ffffffffc023be90 d _binary_obj___user_exit_out_end
+Embedded comparison PASS: 41000 bytes at virtual address 0xffffffffc0231e68

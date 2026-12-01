@@ -1,0 +1,47 @@
+Source snapshot: /mnt/c/Users/HP/Documents/ChatGPT/OS/lab5/code
+riscv-none-elf-gcc (xPack GNU RISC-V Embedded GCC x86_64) 13.2.0
+QEMU emulator version 7.0.0
+$ make grade GRADE_TMP=/tmp/codex-lab5-grade-cow.PyXdOg/grade
+lab5 injection complete
+badsegment:              (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+divzero:                 (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+softint:                 (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+faultread:               (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+faultreadkernel:         (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+hello:                   (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+testbss:                 (2.1s)
+  -check result:                             OK
+  -check output:                             OK
+pgdir:                   (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+yield:                   (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+badarg:                  (2.0s)
+  -check result:                             OK
+  -check output:                             OK
+exit:                    (2.1s)
+  -check result:                             OK
+  -check output:                             OK
+spin:                    (2.1s)
+  -check result:                             OK
+  -check output:                             OK
+forktest:                (2.1s)
+  -check result:                             OK
+  -check output:                             OK
+Total Score: 130/130
+
+make grade exit: 0

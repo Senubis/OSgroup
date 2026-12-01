@@ -1,0 +1,62 @@
+riscv64-unknown-elf-gdb \
+    -ex 'file bin/kernel' \
+    -ex 'set arch riscv:rv64' \
+    -ex 'target remote localhost:1234'
+GNU gdb (xPack GNU RISC-V Embedded GCC x86_64) 13.2
+Copyright (C) 2023 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+Type "show copying" and "show warranty" for details.
+This GDB was configured as "--host=x86_64-pc-linux-gnu --target=riscv-none-elf".
+Type "show configuration" for configuration details.
+For bug reporting instructions, please see:
+<https://www.gnu.org/software/gdb/bugs/>.
+Find the GDB manual and other documentation resources online at:
+    <http://www.gnu.org/software/gdb/documentation/>.
+
+For help, type "help".
+Type "apropos word" to search for commands related to "word".
+Reading symbols from bin/kernel...
+The target architecture is set to "riscv:rv64".
+Remote debugging using localhost:1234
+0x0000000000001000 in ?? ()
+(gdb) (gdb) (gdb) (gdb) add symbol table from file "obj/__user_hello.out"
+Reading symbols from obj/__user_hello.out...
+(gdb) Hardware assisted breakpoint 1 at 0x800094: file user/libs/syscall.c, line 14.
+(gdb) Continuing.
+
+Breakpoint 1, syscall (arg2=0, arg1=0, num=18) at user/libs/syscall.c:14
+14	    asm volatile ("ecall" : "+r"(a0) : "r"(a1), "r"(a2),
+(gdb) [guest] before ecall pc=0x800094 a0=0x12
+(gdb) => 0x800094 <sys_getpid+12>:	ecall
+(gdb)  > >(gdb) (gdb) Hardware assisted breakpoint 2 at 0xffffffffc0200c8a: file kern/trap/trap.c, line 158.
+(gdb) Continuing.
+
+Breakpoint 2, exception_handler (tf=0xffffffffc04aaee0) at kern/trap/trap.c:158
+158	    switch (tf->cause)
+(gdb) (gdb) [guest] exception_handler scause=0x8 sepc=0x800094 a0=0x12
+(gdb)  > >(gdb) (gdb) Hardware assisted breakpoint 3 at 0xffffffffc0205aba: file kern/syscall/syscall.c, line 75.
+(gdb) Continuing.
+
+Breakpoint 3, syscall () at kern/syscall/syscall.c:75
+75	    struct trapframe *tf = current->tf;
+(gdb) [guest] syscall entry advanced sepc=0x800098
+(gdb)  > >(gdb) (gdb) Hardware assisted breakpoint 4 at 0xffffffffc0200ed8: file kern/trap/trapentry.S, line 131.
+(gdb) Continuing.
+
+Breakpoint 4, __trapret () at kern/trap/trapentry.S:131
+131	    sret
+(gdb) [guest] before sret pc=0xffffffffc0200ed8 a0=0x2
+(gdb) $1 = 0x800098
+(gdb) => 0xffffffffc0200ed8 <__trapret+96>:	sret
+(gdb)  > >(gdb) (gdb) sys_getpid () at user/libs/syscall.c:16
+16	    return (int)a0;
+(gdb) [guest] after sret pc=0x800098 a0=0x2
+(gdb) => 0x800098 <sys_getpid+16>:	sext.w	a0,a0
+(gdb)  > >(gdb) [guest] hello getpid trace PASS
+(gdb) Detaching from program: /tmp/codex-lab5-final-gdb.oTeHoQwH/bin/kernel, process 1
+Ending remote debugging.
+[Inferior 1 (process 1) detached]
+(gdb) 
+Guest GDB command exit status: 0

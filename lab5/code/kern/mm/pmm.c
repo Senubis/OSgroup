@@ -371,8 +371,33 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE 
+//lab5 function3: copy the user mappings in one virtual memory area
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+    for (uintptr_t addr = start; addr < end; addr += PGSIZE)
+    {
+        pte_t *entry = get_pte(from, addr, 0);
+        if (entry == NULL || !(*entry & PTE_V))
+        {
+            continue;
+        }
 
+        uint32_t perm = *entry & (PTE_USER | PTE_COW);
+        if (!share && (perm & PTE_W))
+        {
+            perm = (perm & ~PTE_W) | PTE_COW;
+        }
+        // The caller commits the parent's permissions once the child is complete.
+        int ret = page_insert(to, pte2page(*entry), addr, perm);
+        if (ret != 0)
+        {
+            return ret;
+        }
+    }
+    return 0;
+}
 
 //lab4 请补充你在lab4中的代码
 
@@ -429,7 +454,7 @@ int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
 // edited are the ones currently in use by the processor.
 void tlb_invalidate(pde_t *pgdir, uintptr_t la)
 {
-    asm volatile("sfence.vma %0" : : "r"(la));
+    asm volatile("sfence.vma %0" : : "r"(la) : "memory");
 }
 
 // pgdir_alloc_page - call alloc_page & page_insert functions to

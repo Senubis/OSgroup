@@ -314,8 +314,65 @@ put_pgdir(struct mm_struct *mm)
 }
 
 //lab5 function3 YOUR CODE update copy_mm
+static int
+copy_mm(uint32_t clone_flags, struct proc_struct *proc)
+{
+    struct mm_struct *source = current->mm;
+    if (source == NULL)
+    {
+        return 0;
+    }
 
+    struct mm_struct *mm = source;
+    if (!(clone_flags & CLONE_VM))
+    {
+        mm = mm_create();
+        if (mm == NULL)
+        {
+            return -E_NO_MEM;
+        }
 
+        int ret = setup_pgdir(mm);
+        if (ret != 0)
+        {
+            mm_destroy(mm);
+            return ret;
+        }
+
+        lock_mm(source);
+        ret = dup_mmap(mm, source);
+        unlock_mm(source);
+        if (ret != 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+            return ret;
+        }
+    }
+
+    mm_count_inc(mm);
+    proc->mm = mm;
+    proc->pgdir = PADDR(mm->pgdir);
+    return 0;
+}
+
+static void
+copy_thread(struct proc_struct *proc, uintptr_t stack, const struct trapframe *tf)
+{
+    uintptr_t stack_top = proc->kstack + KSTACKSIZE;
+    proc->tf = (struct trapframe *)stack_top - 1;
+    *proc->tf = *tf;
+    proc->tf->gpr.a0 = 0;
+    proc->tf->gpr.sp = stack;
+    if (stack == 0 && (tf->status & SSTATUS_SPP))
+    {
+        // Keep the initial frame above the live kernel stack for kernel_execve.
+        proc->tf->gpr.sp = (uintptr_t)proc->tf;
+    }
+    proc->context.ra = (uintptr_t)forkret;
+    proc->context.sp = (uintptr_t)proc->tf;
+}
 
 //lab5 function2 2411356
 static int load_icode(unsigned char *binary, size_t size)
@@ -614,6 +671,49 @@ static int kernel_execve(const char *name, unsigned char *binary, size_t size)
 
 
 //lab5 function3 YOUR CODE
+int
+do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
+{
+    if (nr_process >= MAX_PROCESS)
+    {
+        return -E_NO_FREE_PROC;
+    }
+
+    struct proc_struct *proc = alloc_proc();
+    if (proc == NULL)
+    {
+        return -E_NO_MEM;
+    }
+    proc->parent = current;
+    set_proc_name(proc, current->name);
+
+    int ret = setup_kstack(proc);
+    if (ret != 0)
+    {
+        goto free_proc;
+    }
+    ret = copy_mm(clone_flags, proc);
+    if (ret != 0)
+    {
+        goto free_stack;
+    }
+    copy_thread(proc, stack, tf);
+
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    int pid = proc->pid = get_pid();
+    hash_proc(proc);
+    set_links(proc);
+    wakeup_proc(proc);
+    local_intr_restore(intr_flag);
+    return pid;
+
+free_stack:
+    put_kstack(proc);
+free_proc:
+    kfree(proc);
+    return ret;
+}
 
 
 //lab5 function4 2412979

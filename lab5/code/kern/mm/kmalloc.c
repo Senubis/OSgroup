@@ -172,7 +172,10 @@ static void slob_free(void *block, int size)
 		if (cur >= cur->next && (b > cur || b < cur->next))
 			break;
 
-	if (b + b->units == cur->next)
+	/* Keep each arena page independent so a fully free page can be released. */
+	uintptr_t page = ROUNDDOWN((uintptr_t)b, PAGE_SIZE);
+	if (b + b->units == cur->next &&
+	    ROUNDDOWN((uintptr_t)cur->next, PAGE_SIZE) == page)
 	{
 		b->units += cur->next->units;
 		b->next = cur->next->next;
@@ -180,15 +183,27 @@ static void slob_free(void *block, int size)
 	else
 		b->next = cur->next;
 
-	if (cur + cur->units == b)
+	if (cur + cur->units == b && ROUNDDOWN((uintptr_t)cur, PAGE_SIZE) == page)
 	{
 		cur->units += b->units;
 		cur->next = b->next;
+		b = cur;
 	}
 	else
 		cur->next = b;
 
 	slobfree = cur;
+
+	/* A newly added page must first be available for the pending allocation. */
+	if (size != PAGE_SIZE && (uintptr_t)b == page && b->units == SLOB_UNITS(PAGE_SIZE))
+	{
+		slob_t *prev = cur;
+		while (prev->next != b)
+			prev = prev->next;
+		prev->next = b->next;
+		slobfree = prev;
+		__slob_free_pages(page, 0);
+	}
 
 	spin_unlock_irqrestore(&slob_lock, flags);
 }

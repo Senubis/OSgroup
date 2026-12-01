@@ -22,7 +22,6 @@ makeopts="--quiet --no-print-directory -j"
 make_print() {
     echo `$make $makeopts print-$1`
 }
-echo `$make`
 
 ## command tools
 awk='awk'
@@ -312,7 +311,7 @@ osimg=$(make_print ucoreimg)
 swapimg=$(make_print swapimg)
 
 ## set default qemu-options
-qemuopts="-machine virt -nographic -bios default -device loader,file=bin/ucore.img,addr=0x80200000"
+qemuopts="-machine virt -nographic -bios default $(make_print QEMU_BOOT)"
 
 ## set break-function, default is readline
 brkfun=readline

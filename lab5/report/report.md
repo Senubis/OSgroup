@@ -6,14 +6,15 @@
 |------|------|
 | **实验名称** | Lab5：用户程序 |
 | **报告人** | 2412979-单馨淼 2413015-孙若晴 2411356-华轩宁 |
-| **验证日期** | 2026-11-27 |
+| **验证日期** | 2026-11-27 至 2026-11-30 |
 
 ### 小组分工
 
 | 成员 | 负责的练习/模块 |
 |------|----------------|
 | 2411356-华轩宁 | 功能模块一：用户态系统调用功能；功能模块二：创建并加载第一个用户进程 |
-| 2412979-单馨淼 | 功能模块二联调、功能模块四、Challenge 第 2 题 |
+| 2412979-单馨淼 | 功能模块二联调、功能模块四、Challenge 第 2题 |
+| 2413015-孙若晴 | Challenge 第 1 题写时复制实现与验证、Challenge 第 2 题核验与整理、双重 GDB 调试 |
 
 ---
 
@@ -23,6 +24,7 @@
 2. 建立从内核启动到第一个用户程序运行的路径，理解进程控制块、内核栈和异常现场在首次切换中的作用。
 3. 掌握 ELF 可执行文件的装载过程，理解程序段权限、BSS 清零、用户栈和页表切换的关系。
 4. 实现父进程等待和回收子进程的路径，验证退出码写回、非法参数处理与资源回收。
+5. 实现写时复制并验证共享、分离及回收。用双重 GDB 对照 uCore 的异常现场和 QEMU 的模拟 CPU 状态，跟踪一次系统调用的进入和返回。
 
 ---
 
@@ -31,6 +33,9 @@
 | 成员 | AI 编程工具 | 底层模型 | 备注 |
 |------|------------|---------|------|
 | 2411356-华轩宁 | Codex | GPT6.1-Sol | AI 协助分析课程框架、实现代码、运行测试及整理报告 |
+| 2413015-孙若晴 | Codex | GPT6.2-Sol | 协助设计写时复制测试、核验内嵌 ELF、定位双重 GDB 断点及整理日志 |
+
+扩展练习和双重 GDB 使用 WSL Ubuntu 22.04、xPack RISC-V GCC 13.2.0、带调试符号的 QEMU 7.0.0、宿主 GDB 12.1 和 RISC-V GDB 13.2。运行日志记录于 2026-11-30。[评分环境](validation/grade-cow-entrypoint.log) · [GDB 调试环境](validation/dual-gdb-guest.log)
 
 
 ---
@@ -45,6 +50,8 @@ Lab4 的内核线程始终运行在 S 态（内核态）。Lab5 需要先让一�
 
 1. **A：用户态系统调用。** 对齐用户库与内核的寄存器约定，补全异常入口、系统调用分发和返回逻辑。
 2. **B：创建并加载第一个用户进程。** 从 `idleproc` 和 `initproc` 接上 `user_main`，加载 ELF 并准备用户现场。用户程序退出后，由父进程接收退出码并释放剩余的进程资源。
+3. **C · 复制用户进程。** 普通 `fork` 建立子进程和独立地址空间。写时复制在此基础上推迟原可写用户页的物理复制。
+4. **D · 退出和调度。** 通过 `exit`、`yield` 和 `kill` 管理进程退出和切换，最终由等待者回收子进程。
 
 ---
 
@@ -212,9 +219,13 @@ Lab2 复用了物理页分配和 DTB 内存初始化。Lab4 接回了 `proc_init
 
 检查到原 `mm_map()` 只用新段的起始地址找已有区域。如果新段从已有区域前面开始并延伸到其内部，检查可能漏掉重叠，随后触发插入断言。改为检查新段与已有区域的重叠关系。隔离探针先装载有效段，再传入重叠或越界的后续段，确认装载报错、暂用物理页回收，现有异常现场仍可继续使用。
 
-正式工程已完成本模块源码编译，最终链接仍需要模块三、四提供的 `do_fork()`、`do_exit()`、`do_yield()` 和 `do_kill()`。对此，隔离副本临时提供了运行指定用例所需的最小行为，用来检查用户程序启动和父子进程交接。
+模块二初次联调时，正式工程已完成本模块源码编译，最终链接仍缺模块三、四提供的 `do_fork()`、`do_exit()`、`do_yield()` 和 `do_kill()`。隔离副本临时提供了这些接口的最小行为，用来检查用户程序启动和父子进程交接。后续联调已接入模块三、四。
 
 ---
+
+### 功能模块三联调基线
+
+`do_fork()` 分配进程控制块和内核栈，`copy_thread()` 准备子进程的异常现场，将子进程的返回值设为 0。子进程初始化成功后分配 PID、接入进程链表并置为可运行。普通 `fork` 由 `copy_mm()` 建立新页表，再通过 `dup_mmap()` 遍历 VMA；基线的 `copy_range()` 为每个有效用户页分配物理页并复制内容。`CLONE_VM` 继续引用原地址空间，内核线程本身没有用户地址空间。复制失败时撤销已建立的子映射，释放子页表、VMA、内核栈和控制块。
 
 ### 功能模块四：进程退出、让出 CPU 和终止
 
@@ -240,13 +251,52 @@ Lab2 复用了物理页分配和 DTB 内存初始化。Lab4 接回了 `proc_init
 
 第一次跑 `spin` 和 `waitkill` 时，串口停在子进程进入死循环的位置，时钟计数仍在增长。检查 `IRQ_S_TIMER` 发现原实现只更新计数和下次中断时间。补上用户态时钟中断对 `need_resched` 的设置后，已有的 trap 返回路径会调度其他进程。父进程因此能继续执行，发出 `kill()` 并通过 `waitpid()` 回收目标。
 
+### Challenge 第 1 题 · 写时复制
+
+**负责人** 2413015-孙若晴
+
+#### 实现规格与提示词
+
+普通 `fork` 后，父子先以只读 COW 映射共享原来可写的物理页。首次写入时按物理页引用数决定复制新页还是恢复原页的写权限。真正只读的页必须继续拒写，合法的 `waitpid()` 回写必须成功。提示词要求保留原有函数签名，复用引用计数和 TLB 刷新接口，并用页表实测、只读保护及回收用例验证行为，比较接入 COW 前后的完整评分。[实际提示词](prompt.md#用户提问-16--challenge-与双重-gdb)
+
+#### 实现与状态转换
+
+普通 `fork` 仍为子进程建立独立的 VMA 和页表。复制页表时，原可写的用户页在子页表中清除 `PTE_W` 并设置软件位 `PTE_COW`。子页表全部准备成功后，才对父页表提交相同的权限变更，再由 `do_fork()` 发布子进程。准备失败时销毁子页表及其引用，父页表权限保持原状。真正只读的代码和数据可直接共享，仍保留原权限。`CLONE_VM` 沿用现有的共享整个地址空间路径。
+
+| 源码入口 | 对应行为 |
+|---|---|
+| `copy_range()`、`dup_mmap()` | 先为子进程建立共享映射，全部成功后再修改父页表。映射同一物理页时，`page_insert()` 增加物理页引用数。 |
+| `exception_handler()`、`cow_handle_fault()` | 用故障虚拟地址找到页表项，验证 VMA 和 COW 位。多个引用时复制整页，单个引用时重映射原页。 |
+| `user_mem_check()`、`copy_to_user()` | 先判断目标地址的逻辑写权限，再解除实际写入范围内的 COW 映射，最后拷贝数据。 |
+
+| 初始状态 | 事件 | 结束状态 |
+|---|---|---|
+| 私有可写页 | 普通 `fork` 成功 | 父子 PTE 指向同一物理页，均只读并标记 COW |
+| 真正的只读页 | 普通 `fork` 或写入 | 共享映射保留只读权限，写入由原异常路径拒绝 |
+| COW 页，物理页有多个引用 | 用户写缺页或内核回写 | 写入方获得复制后的私有可写页，旧页引用数减一 |
+| COW 页，物理页只有一个引用 | 用户写缺页或内核回写 | 原物理页恢复写权限并清除 COW 标记 |
+| COW 页，物理页分配失败 | 尝试复制 | 当前页保留原映射和引用，写操作报告失败 |
+| 用户映射仍有效 | 进程退出 | 删除该映射并减少引用，最后一个引用释放物理页 |
+
+用户态存储缺页经 `exception_handler()` 进入 COW 处理。处理程序检查 VMA、用户页权限及 COW 标记，再复用 `page_insert()` 更新页表、引用计数和 TLB。缺页成功处理后保留原 `epc`，让 CPU 重试写指令。`user_mem_check()` 认可有逻辑写权限的 COW 页，`copy_to_user()` 在复制数据前处理所覆盖的 COW 页。父进程因此能在共享栈页上接收 `waitpid()` 的退出码。
+
+Dirty COW 是历史 Linux 内核中的竞态，页的写权限判断与实际写入的页出现不一致时，原本的只读保护可能失效。这里用 VMA 写权限与 PTE COW 标记共同约束恢复写权限的范围。缺页和内核回写共用同一条处理路径，先更新映射，再写入用户页。用正常的只读保护与资源回收用例检验这些约束。当前联调环境为单核，跨核 TLB 同步属于更完整内核的扩展。[CVE-2016-5195](https://www.cve.org/CVERecord?id=CVE-2016-5195)
+
 ### Challenge 第 2 题：首个用户程序何时预加载
+
+**分工** 2412979-单馨淼负责原始分析，2413015-孙若晴负责源码对照、实测核验与整理。
+
+核验提示词要求对照 Makefile 和 `load_icode()`，分别说明 ELF 何时嵌入镜像、何时随镜像进入内存、何时建立用户映射。验收时用 `readelf` 查用户入口和程序头，用 `nm` 查内核中的嵌入符号，再逐字节比对嵌入的数据。[核验提示词](prompt.md#用户提问-16--challenge-与双重-gdb)
 
 用户程序在构建内核时已作为完整 ELF 被嵌入内核映像。Makefile 先用 `tools/user.ld` 生成 `obj/__user_<程序名>.out`，再用 `ld --format=binary` 把这些文件链接进内核的数据段。QEMU 启动并把内核映像放入内存时，这些 ELF 文件的字节就随内核一起进入内存。默认启动的 `exit` ELF 入口是 `0x800020`，而内核符号表中的 `_binary_obj___user_exit_out_start` 位于内核的 `.data` 段。
 
 真正建立进程的用户映射发生在内核启动之后。`user_main()` 用 `KERNEL_EXECVE(exit)` 取得嵌入 ELF 的起始地址和大小。`load_icode()` 解析程序头，为 `PT_LOAD` 段分配并映射用户页，把 ELF 文件中的段数据复制到相应页，再建立用户栈。随后 `sret` 才把执行权交给用户入口。
 
 Linux 的 `execve()` 按路径打开可执行文件，ELF 装载器把文件内容映射到进程地址空间。文件页可在访问时通过缺页处理取得。遇到动态链接的 ELF，`PT_INTERP` 指定的解释器还会装入所需的共享库。Lab5 用嵌入的静态用户程序和提前分配的用户页，省去了文件系统取程序、按需调页和动态链接，让实验集中在 ELF 装载与首次进入用户态。[Linux `execve(2)`](https://man7.org/linux/man-pages/man2/execve.2.html) · [Linux ELF 装载实现](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c#L329-L414)
+
+本次重新用 `readelf` 确认 `exit` ELF 的入口为 `0x800020`，并检查了 RX、RW 两个 `PT_LOAD` 段。用 `nm` 找到内核中的起止符号，本次构建的起始虚拟地址为 `0xffffffffc0231e68`。按内核 ELF 的相应加载段定位文件偏移，确认嵌入的 41,000 字节与原始 ELF 完全一致。QEMU 启动时 OpenSBI 跳到物理地址 `0x80200000`，对应启动的是包含这些字节的内核镜像。进程的用户映射随后由 `load_icode()` 根据 ELF 程序头建立。[ELF 核验日志](validation/preload.log) · [启动日志](validation/cowtest-qemu.log) · [内核链接规则](../code/Makefile) · [ELF 装载](../code/kern/process/proc.c)
+
+以实测的 RX 段为例，程序头给出的文件偏移为 `0x1020`，用户虚拟地址为 `0x800020`。`load_icode()` 为从 `0x800000` 开始的虚拟页分配物理页，将 `binary + 0x1020` 处的段数据复制到新页的 `0x20` 偏移处。这一步把内核中的 ELF 源数据变成了用户页表中的可执行映射。[程序头数据](validation/preload.log) · [逐页复制实现](../code/kern/process/proc.c#L468)
 
 ## 五、测试与验证
 
@@ -301,11 +351,78 @@ init check memory pass.
 
 八次启动均输出 `all user-mode processes have quit.` 和 `init check memory pass.`。
 
-### 正式工程构建与评分状态
+### 模块三合入前的构建记录
 
 | 命令 | 结果 | 结果范围 |
 |------|------|----------|
-| WSL 中运行 `make -j4` | 源码编译通过，最终链接缺少 `do_fork` | 当前正式工作区，待模块三合入 |
+| WSL 中运行 `make -j4` | 源码编译通过，最终链接缺少 `do_fork` | 初始附件，模块三尚未合入 |
+
+### 普通 fork 与 COW 完整评分
+
+在 WSL Ubuntu 22.04 使用 xPack RISC-V GCC 13.2.0 和 QEMU 7.0.0，对普通 `fork` 基线和 COW 版本分别运行课程的 `make grade`。两次均获得 **130/130**，命令退出码均为 0。两个版本采用相同的模块三修复、构建配置和除零用例，课程评分断言保持原样。[普通 fork 基线](validation/grade-baseline-entrypoint.log) · [COW 版本](validation/grade-cow-entrypoint.log)
+
+| 联调问题 | 实际表现和处理 |
+|---|---|
+| 链接输出格式 | xPack 在原设置下报告 `ELFCLASS64 incompatible with ELFCLASS32`。链接时明确指定 ELF64 输出。[首次链接日志](validation/grade-initial-link-error.log) |
+| 启动与评分结束 | 原镜像参数使 OpenSBI 的下一跳为 0。统一从 Makefile 传入 QEMU 启动参数，默认使用 `-kernel`。删除评分脚本中提前构建未启用 `DEBUG_GRADE` 对象的命令后，测试由原有的结束路径收尾。 |
+| `forktest` 的内存回收 | 原 SLOB 空闲块留在分配器中，`forktest pass.` 后仍触发空闲页计数断言。现在同页空闲块合并为整页时归还 PMM，两次完整评分均通过该用例的内存检查。 |
+| `divzero` 的编译结果 | C 表达式 `1 / zero` 触发未定义行为，xPack GCC 在 `-O2` 下生成的代码没有除法指令，串口输出为 `value is 0.`。用例改为实际执行 RV64 的 `DIVW`，再打印计算结果。反汇编和串口分别确认 `divw` 与 `value is -1.`。[除零实测](validation/divzero-qemu.log) · [RISC-V M 扩展规范](https://docs.riscv.org/reference/isa/v20240411/unpriv/m-st-ext.html) |
+
+### COW 专项验证
+
+用 `make -j4 build-cowtest` 构建专用镜像。QEMU 串口输出在全部检查通过后进入空闲循环，由外部 `timeout` 结束。[构建日志](validation/cowtest-build.log) · [串口日志](validation/cowtest-qemu.log)
+
+| 检查 | 实测结果 |
+|---|---|
+| 父子写前共享 | 两边的 `0x801000` 均映射到 PPN `0x804af`，同时满足 `W=0`、`COW=1`、引用计数 2 |
+| 子进程写入后分离 | 子进程改映射到 `0x805b9`，值为 `0x23456789`。父进程仍读到 `0x12345678`。 |
+| `waitpid()` 回写 COW 栈页 | `0x7fffd000` 的 PPN 保持 `0x805ae`，单引用页从 COW 变为可写，退出码从初值 `-1` 变为 `0x51` |
+| 真正只读的映射 | 对只读数据的存储触发 `scause=0xf`，子进程退出并被父进程回收 |
+| 生命周期与内存回收 | 32 次 `fork` 和退出循环通过，随后出现 `cowtest pass.` 和 `init check memory pass.` |
+
+GDB 实际读取了两边的 PTE 和内核 `Page.ref`，并在回写前后比较同一页的状态。物理页号随镜像布局变化。[页表与引用计数验证](validation/cow-pages.log)
+
+分配失败路径通过源码检查。子映射准备失败时回收子进程资源，父页表仍保留原权限。写缺页分配失败时保留故障页的原映射和引用数。跨页回写会在复制用户数据前处理所覆盖的页，因此中途分配失败时尚未改动目标数据。
+
+### 双重 GDB 调试系统调用和返回
+
+**负责人** 2413015-孙若晴
+
+#### 调试规格与提示词
+
+选择 `hello` 中会正常返回的 `getpid()`，让两个 GDB 观察同一次调用。提示词分别要求记录 uCore 侧的 `a0`、异常原因和返回地址，以及 QEMU 侧的异常入口、`sret` 和特权级变化。验收时把两侧的用户 PC 和调用号配对，再按实际运行的 QEMU 版本查阅 TCG 源码。[实际提示词](prompt.md#用户提问-16--challenge-与双重-gdb)
+
+#### 实验操作
+
+在 WSL Ubuntu 22.04 构建 `hello`。宿主 GDB 12.1 运行带调试信息的 QEMU 7.0.0，通过项目的 `make debug` 调起联调适配器。另一个终端用项目的 `make gdb` 启动 RISC-V GDB 13.2，连接 `localhost:1234` 并加载 `bin/kernel`。在客户机 GDB 内用 `add-symbol-file obj/__user_hello.out` 加载用户符号。两侧按同一个 `getpid()` 的调用号和用户 PC 匹配断点。[宿主 GDB 日志](validation/dual-gdb-host.log) · [RISC-V GDB 日志](validation/dual-gdb-guest.log)
+
+可在工程的 `code` 目录复现。宿主侧使用与联调适配器相同的 QEMU 参数，启动一个带符号的实例：
+
+```bash
+make build-hello
+gdb --args /opt/qemu/bin/qemu-system-riscv64 -machine virt -nographic \
+    -bios default -kernel bin/ucore.img -gdb tcp:127.0.0.1:1234 -S
+```
+
+宿主 GDB 执行 `run` 后，客户机终端执行 `make gdb`，再在该 GDB 中输入 `add-symbol-file obj/__user_hello.out`。客户机依次在用户 `ecall`、`exception_handler()`、内核 `syscall()` 和 `sret` 停下，在 `sret` 处用 `si` 验证返回地址。宿主对 `riscv_cpu_do_interrupt()` 和 `helper_sret()` 设置断点，按客户机地址和寄存器匹配这一次调用。若重编译改变了地址，应从用户和内核的反汇编重新定位指令。[宿主启动参数](validation/dual-gdb-host.log) · [客户机命令与断点](validation/dual-gdb-guest.log)
+
+#### 实测与分析
+
+| 观察点 | 实际寄存器与控制流 |
+|---|---|
+| 用户态 `ecall` | PC 为 `0x800094`，`a0=0x12` 对应系统调用号 18，宿主模拟特权级为 U |
+| QEMU 异常入口 | 处理异常号 8，设置 `scause=0x8`、`sepc=0x800094`，根据 `stvec` 跳到内核入口并切到 S |
+| uCore `exception_handler()` 和 `syscall()` | 进入异常处理时保存的 PC 为 `0x800094`。分发入口观察到保存的返回地址已变为 `0x800098` |
+| `sret` | 返回前 `a0=0x2`、`sepc=0x800098`，QEMU 的 `helper_sret` 把模拟特权级从 S 切到 U，并返回同一地址 |
+| 用户态下一条指令 | 单步后 PC 为 `0x800098`，执行 `sext.w a0,a0` 前仍可读到 PID 2 |
+
+`ecall` 是一条 4 字节的 RISC-V 指令。硬件异常现场记录的是触发异常的指令地址。uCore 处理完这次调用后应继续执行下一条指令，因此 `exception_handler()` 将 `tf->epc` 加 4，恢复现场时写回 `sepc`。`sret` 按已保存的特权级和返回地址恢复执行。[uCore 异常分发](../code/kern/trap/trap.c) · [恢复现场](../code/kern/trap/trapentry.S)
+
+宿主第一次停在异常处理函数入口时，`sepc` 仍是前一次事件留下的 `0x8000ac`。QEMU 准备进入本次异常后，日志中的 `sepc` 才变为当前 `ecall` 的 `0x800094`。同样，uCore 调整的是内存中的 `tf->epc`，客户机在 `sret` 前才读到已经写回的 `sepc=0x800098`。比较寄存器时需要记录断点所处的处理阶段。[宿主寄存器记录](validation/dual-gdb-host.log) · [客户机寄存器记录](validation/dual-gdb-guest.log)
+
+QEMU 的 TCG 将客户机指令转换为中间操作，再生成宿主机可执行的翻译块。QEMU 7.0.0 中，`trans_ecall` 生成抛出异常的代码，随后 `riscv_cpu_do_interrupt` 按异常来源和委托状态更新模拟 CSR 与特权级。`trans_sret` 生成对 `helper_sret` 的调用并结束当前翻译块。辅助函数恢复特权级并给出 `sepc`，QEMU 从返回地址和新的 CPU 状态继续查找下一块。Lab2 双重 GDB 也从客户机指令追到 QEMU，主要观察访存地址如何经过页表和 TLB。这里观察的是系统指令如何经 TCG 改变 PC、CSR 和特权级。[QEMU 7.0.0 翻译源码](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/insn_trans/trans_privileged.c.inc#L21) · [异常入口源码](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/cpu_helper.c#L1327) · [返回辅助函数源码](https://github.com/qemu/qemu/blob/v7.0.0/target/riscv/op_helper.c#L119) · [TCG 官方说明](https://www.qemu.org/docs/master/devel/tcg.html)
+
+首次使用原 `-device loader` 参数时，OpenSBI 的 `Next Address` 为 `0x0`，没有到达 uCore。联调适配器把镜像参数换成 `-kernel bin/ucore.img`，保留暂停启动和 GDB 端口，OpenSBI 的下一跳变为 `0x80200000`。调试时在用户 `ecall` 指令停住，再核对宿主侧的异常号和模拟 PC，避免把定时器中断或初次进入 U 态时的 `sret` 当成本次调用。验证完成后串口出现 `hello pass.` 和 `init check memory pass.`，适配器在内核进入空闲循环后用超时结束本次 QEMU 运行。用户给 AI 的调试要求、实际错误和解决过程已记录。[启动排错日志](validation/dual-gdb-loader.log) · [AI 交互记录](prompt.md#用户提问-16--challenge-与双重-gdb)
 
 ---
 
@@ -333,7 +450,7 @@ init check memory pass.
 
 #### 重要但未在本次负责范围中实现或验证的知识点
 
-课程框架在装载时分配程序和用户栈所需的物理页。按需分页、页面置换、写时复制和多核页表同步属于更完整的虚拟内存管理。
+课程框架在装载时分配程序和用户栈所需的物理页。Challenge 实现了用户页的写时复制。按需分页、页面置换和多核页表同步属于更完整的虚拟内存管理。
 
 #### 功能模块四对应的知识点
 
@@ -345,6 +462,14 @@ init check memory pass.
 
 在通用操作系统中，调度器可以根据优先级和运行队列选择下一任务。本实验只在全局进程链表中依次寻找可运行进程。按需分页在这里也没有实现，它与本实验直接分配用户页的区别见 Challenge 第 2 题。
 
+#### Challenge 与双重 GDB 对应的知识点
+
+| 实验中的内容 | 对应的 OS 原理 | 本次观察 |
+|---|---|---|
+| COW 状态、叶 PTE 和物理页引用数 | 地址空间隔离与按需复制 | 父子地址空间可以暂时共享物理页。写权限控制首次写入进入缺页路径，引用数决定复制还是复用。 |
+| 镜像中的 ELF 与用户 `PT_LOAD` 映射 | 引导加载与进程映像装载 | 内核可以提前持有完整 ELF，进程仍需单独建立具有正确权限和入口地址的用户映像。 |
+| `tf->epc`、`sepc` 与 `sret` | 异常现场与特权级恢复 | 调整返回地址发生在内核保存的现场中，恢复到 CPU 后才决定下一条用户指令。 |
+
 ### AI 协作开发的经验
 
 #### 功能模块一 部分
@@ -354,3 +479,9 @@ init check memory pass.
 #### 功能模块二 部分
 
 提示词把首次启动、ELF 装载和父子进程等待分别规定成功与失败条件。实际出现编译和启动问题后，依次检查头文件声明、编译器输出、OpenSBI 跳转地址及串口日志。AI 协助完成前置整合、代码实现和验证。
+
+#### Challenge 与双重 GDB
+
+写提示词时，把 COW 拆成共享映射、用户写缺页、内核回写和退出回收四个可核对的行为。代码走查时发现，原有的用户缓冲区检查把页表写权限直接作为回写条件，COW 栈页会因此被提前拒绝。按现有调用链同时处理 `do_wait()` 的逻辑权限检查和 `copy_to_user()` 的实际写入，再用独立栈页及 GDB 读数验证这条路径。
+
+预加载题让 AI 先沿构建规则和装载入口定位，再用二进制字节对比核验解释。双重 GDB 排查中，用 OpenSBI 的 `Next Address` 判断镜像是否交给内核，再用用户 PC、系统调用号和异常号筛选宿主断点。最终用两份日志互证同一次调用的三个阶段，能把启动问题、断点误命中和系统调用行为分别定位到对应代码。[AI 协作与排查记录](prompt.md#ai-回答-16--实现与排查)

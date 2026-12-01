@@ -1,0 +1,21 @@
+QEMU and debugger versions
+QEMU emulator version 7.0.0
+GNU gdb (xPack GNU RISC-V Embedded GCC x86_64) 13.2
+
+Guest breakpoints before first user write, at child exit and around waitpid copyout
+The target architecture is set to "riscv:rv64".
+0x0000000000001000 in ?? ()
+before write / parent: pid=2 va=0x801000 ppn=0x804af flags=0x153 W=0 COW=1 ref=2 value=0x12345678
+before write / child: pid=3 va=0x801000 ppn=0x804af flags=0x153 W=0 COW=1 ref=2 value=0x12345678
+before write: identical PPN, read-only COW on both mappings, ref=2
+after child write / parent: pid=2 va=0x801000 ppn=0x804af flags=0x153 W=0 COW=1 ref=1 value=0x12345678
+after child write / child: pid=3 va=0x801000 ppn=0x805b9 flags=0xd7 W=1 COW=0 ref=1 value=0x23456789
+after child write: separate PPNs, each ref=1, parent value intact
+before waitpid copyout: pid=2 va=0x7fffd000 ppn=0x805ae flags=0x1d3 W=0 COW=1 ref=1 value=0xffffffff
+after waitpid copyout: pid=2 va=0x7fffd000 ppn=0x805ae flags=0xd7 W=1 COW=0 ref=1 value=0x51
+waitpid copyout: single reference recovered write permission without allocating a page
+
+Breakpoint -4, 0xffffffffc02052dc in do_wait (pid=3, code_store=0x7fffd000) at kern/process/proc.c:632
+632	            if (code_store != NULL &&
+COW mapping checks PASS
+[Inferior 1 (process 1) detached]
