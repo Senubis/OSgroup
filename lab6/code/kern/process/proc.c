@@ -120,6 +120,8 @@ alloc_proc(void)
         skew_heap_init(&proc->lab6_run_pool);
         proc->lab6_stride = 0;
         proc->lab6_priority = 1;
+        proc->cfs_vruntime = 0;
+        proc->cfs_exec_start = 0;
     }
     return proc;
 }

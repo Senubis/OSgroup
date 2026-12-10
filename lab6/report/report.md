@@ -13,7 +13,7 @@
 | 成员 | 负责的练习/模块 |
 |------|----------------|
 | 2411356-华轩宁 | 前序实验代码补全、功能模块一：调度器框架准备、代码更新与理解 |
-| 待补充 | 功能模块二：Round Robin 调度算法 |
+| 2412979-单馨淼 | 功能模块二：Round Robin 调度算法，Challenge 2：CFS 调度算法 |
 | 待补充 | 功能模块三：Stride Scheduling 调度算法 |
 
 ---
@@ -32,6 +32,7 @@
 | 成员 | AI 编程工具 | 底层模型 | 备注 |
 |------|------------|---------|------|
 | 2411356-华轩宁 | Codex | GPT6.1-Sol | 协助补全前序代码、接入调度框架、验证框架行为及整理报告 |
+| 2412979-单馨淼 | Codex | GPT-6 | WSL Ubuntu 22.04、RISC-V GCC 10.2.0、QEMU 6.2.0、GDB Multiarch |
 
 
 
@@ -48,6 +49,7 @@
 1. **功能模块一：调度器框架准备。** 补入前序实验代码，初始化 PCB 的调度字段，把时钟中断和进程切换接到调度类接口。
 2. **功能模块二：Round Robin。** 使用链表维护可运行进程，通过时间片轮转让各进程依次执行。
 3. **功能模块三：Stride Scheduling。** 使用斜堆选择当前 stride 最小的进程，并按优先级更新其 stride。
+4. **Challenge 2：CFS。** 按进程权重折算实际运行时间，从斜堆中选择虚拟运行时间最小的进程。
 
 ---
 
@@ -195,6 +197,140 @@ flowchart TD
 
 ---
 
+### 功能模块二：Round Robin 调度算法
+
+**负责人**　2412979-单馨淼
+
+#### 模块功能描述
+
+在 `kern/schedule/default_sched.c` 实现 `RR_init()`、`RR_enqueue()`、`RR_dequeue()`、`RR_pick_next()` 和 `RR_proc_tick()`，通过 `default_sched_class` 接到调度框架。轮转由队尾入队、队首取出和时钟节拍三步串起来。
+
+#### 最终提示词
+
+```text
+[PROMPT]
+在本组 uCore RISC-V Lab6 中完成模块二。在 kern/schedule/default_sched.c
+的 lab6 function2 标记处实现 RR_init、RR_enqueue、RR_dequeue、
+RR_pick_next、RR_proc_tick，将标记中的 YOUR CODE 替换成 2412979，
+以名称 RR_scheduler 定义并注册 default_sched_class。
+
+[RELY]
+对照 sched.h、sched.c、proc.h、libs/list.h、tools/test_lab6.c 和指导书。
+
+[GUARANTEE]
+沿用现有 run_queue、proc_struct、list_* 和 le2proc 接口。
+idle 交给现有框架，选中进程的出队由 schedule() 负责。
+
+[SPECIFICATION]
+RR_init 初始化空双向循环链表和进程计数，并提供 MAX_TIME_SLICE 默认值。
+RR_enqueue 断言进程尚未入队，在哨兵之前插入尾节点。剩余时间片在
+(0, max_time_slice] 内时保留，否则重新分配 max_time_slice。
+同步设置 proc->rq 并增加 proc_num。
+RR_dequeue 断言队列归属和链表状态，用 list_del_init 摘下并复位节点，
+清空 proc->rq 并减少 proc_num。
+RR_pick_next 在空队列返回 NULL，否则只读队首，用 le2proc 返回 PCB。
+RR_proc_tick 每次只递减正的 time_slice，减到零就设置 need_resched。
+
+用 WSL 编译和运行课程 make grade，再用 QEMU 的 priority 观察调度。
+若完整评分缺少其他模块的实现，保留并说明原版输出，在 WSL 临时副本
+验证现有 RR 断言，不修改仓库里的课程测试。
+```
+
+#### 实现要求说明 specification
+
+规格按 `sched_class` 的五个回调写明各自更新的状态和返回结果。提示词据此列出空队列、重复入队、有效时间片和耗尽时间片的处理方式。
+
+| 回调 | 实现 |
+|------|------|
+| `RR_init` | 初始化链表哨兵，将 `proc_num` 置零，默认时间片为 5 个节拍。 |
+| `RR_enqueue` | `list_add_before()` 在哨兵前插入。首次入队、时间片耗尽或剩余值越界时补足时间片，提前让出的进程保留有效余额。 |
+| `RR_dequeue` | 用 `list_del_init()` 把节点恢复为自环，同时清空 `rq` 并递减计数。断言检查重复入队和错误出队。 |
+| `RR_pick_next` | 空队列返回 `NULL`，交给框架选 `idleproc`。队列非空时由 `le2proc()` 从队首节点找到 PCB。 |
+| `RR_proc_tick` | 时间片为正时减一。耗尽时设置 `need_resched`，trap 返回用户态前由框架触发调度。 |
+
+#### 实现思路
+
+**Lab5 与 Lab6 的 `schedule()`**
+
+Lab5 从当前进程在 `proc_list` 中的位置开始向后扫描，找到第一个 `PROC_RUNNABLE` 进程。Lab6 先把仍可运行的当前进程放回运行队列，再调用 `pick_next()` 和 `dequeue()`，最后由 `proc_run()` 切换。以 RR 为例，时钟耗尽 A 的时间片后，B、C 已在等待时，A 会回到队尾，顺序变为 B、C、A，框架随即取出 B。沿用 Lab5 的扫描逻辑会绕过 RR 队列，唤醒入队的顺序也会失去作用。
+
+**RR 的取舍与拓展**
+
+双向链表让队尾入队、队首选取和出队都为常数时间。持续就绪的进程每轮各得到一次运行机会。同一组时间片下，CPU 密集进程得到近似相同的 CPU 时间。交互进程排在多个 CPU 密集进程之后时，仍要等待它们运行。缩短时间片可以减少一次轮转的等待时间，同时增加上下文切换和缓存重填的开销。拉长时间片可以提高批处理效率，但队尾响应会更慢。
+
+若要让 AI 实现带优先级的 RR，可以要求它在入队时把新时间片按优先级映射到有上下限的长度，保留同一队列内的轮转顺序，并验证低优先级进程仍有进展、较高优先级进程长期得到更多 CPU 时间。当前代码运行在单核的全局 `rq` 上，本地关中断保护队列。改成多核时，提示词需要明确每核的运行队列和当前进程、队列锁及锁顺序、迁移时的进程归属和状态更新、跨核唤醒，以及并发入队与负载均衡测试。
+
+#### 实现迭代过程
+
+##### 第一阶段 · 对齐队列与时间片规格
+
+核对 `schedule()` 的入队、选取、出队顺序后确定链表操作。课程测试会对一个清零的临时队列直接调用 `RR_init()`，于是把默认时间片一并纳入初始化规格，使独立调用和正常启动都能分配 5 个节拍。
+
+##### 第二阶段 · 运行课程检查
+
+原版评分在链接 Stride 测试时找不到当前模板尚未实现的 `stride_sched_class`。在 WSL 临时副本跳过该模块的测试调用与评分项，执行 RR 检查和 `priority` 用例。构建错误及两次评分结果见第五节。
+
+### Challenge 2：CFS 调度算法
+
+**负责人**　2412979-单馨淼
+
+#### 模块功能描述
+
+在 `kern/schedule/default_sched_cfs.c` 实现简化 CFS，提供按进程权重记账、选择下一个进程和时钟抢占三个行为，以独立的 `cfs_sched_class` 接入 uCore。
+
+#### 最终提示词
+
+```text
+[PROMPT]
+按照经典 CFS 的虚拟运行时间思路，在 uCore Lab6 实现 Challenge 2。
+
+[RELY]
+对照 Linux 的 CFS 设计文档和本组的 sched_class、skew_heap、clock 与
+priority.c。复用 lab6_priority 作为权重，用 rdtime 取得实际运行时长。
+
+[GUARANTEE]
+独立实现 cfs_sched_class。默认构建选择 RR，使用编译宏 LAB6_SCHED_CFS
+选择 CFS。复用现有斜堆和 schedule() 的入队、选取、出队流程。
+
+[SPECIFICATION]
+为进程记录虚拟运行时间及上次记账时刻，为队列记录单调递增的
+min_vruntime。按虚拟运行时间选最小者，空队列返回 NULL。
+入队时将进程的虚拟运行时间下限设为 min_vruntime。出队时记录时刻，
+时钟节拍和切出之前以实际时间乘基准权重再除以进程权重记账。
+使用 64 位整数，正的计时增量至少记一个虚拟单位。
+当前进程的虚拟运行时间领先堆顶，且差值达到一个按权重折算的时钟
+间隔时，请求重调度。用 QEMU 在 RR 与 CFS 下运行同一个 priority
+用例，记录子进程计算次数、调度结果和退出后的内存检查。
+```
+
+#### 实现要求说明 specification
+
+| 场景 | 预期行为 |
+|------|----------|
+| 新进程或睡眠进程入队 | 虚拟运行时间至少取队列的 `cfs_min_vruntime`，随后插入斜堆。 |
+| 选择进程 | 返回虚拟运行时间最小的堆顶。空堆返回 `NULL`。 |
+| 进程出队并开始运行 | 记录 `rdtime`，清除队列归属。 |
+| 时钟节拍或切出进程 | 更新实际运行时间对应的虚拟增量，推进最小虚拟运行时间。 |
+| 当前进程领先等待者 | 两者差距达到抢占粒度时设置 `need_resched`。 |
+
+#### 实现思路
+
+经典 CFS 优先运行虚拟运行时间最小的进程。权重越大，相同实际时长增加的虚拟运行时间越少。CFS 用运行队列的最小虚拟运行时间作为新任务的起点，并通过抢占粒度控制切换频率。[Linux 内核文档：CFS Scheduler](https://docs.kernel.org/scheduler/sched-design-CFS.html)
+
+uCore 版复用已有斜堆。等待进程以 `cfs_vruntime` 排序，堆顶是下次调度的候选。记账按 `实际计时增量 × 1024 / lab6_priority` 更新当前进程，堆内等待者的比较键保持稳定。`cfs_min_vruntime` 随当前进程与堆顶进程的较小值单调推进，唤醒后的进程从当前基准参与竞争。抢占粒度用一个时钟间隔按当前权重折算。
+
+#### 实现迭代过程
+
+##### 第一阶段 · 确定记账位置
+
+走查时发现只在时钟节拍结算会漏记两次节拍之间主动让出或阻塞的运行时间。因此在 `schedule()` 增加可选的 `put_prev` 回调，在切出前按实际时长补账。
+
+##### 第二阶段 · 对照权重效果
+
+分别用 RR 与 CFS 构建并运行 `priority`。该程序启动五个持续计算的子进程并设置权重 1 到 5。约两秒后，用 `acc` 和 `sched result` 比较 CPU 分配，并检查进程退出和内存回收。结果见第五节。
+
+---
+
 ## 五、测试与验证
 
 ### 功能模块一 部分验证
@@ -203,7 +339,51 @@ flowchart TD
 |------|------|----------|
 | 宿主 GCC 语法检查 | 47 个 C 编译单元通过 | 检查 C 源码语法和声明 |
 | 调度框架模拟 | 通过 | 使用临时调度类驱动 `sched.c`，覆盖唤醒入队、节拍转发、当前进程重新入队、idle 回退和恢复中断状态 |
-| RV64 构建、QEMU 和 `make grade` | 待联调 | 当前会话访问 WSL 返回 `E_ACCESSDENIED`，正式 RR 和 Stride 调度类待组员接入 |
+| RV64 构建、QEMU 和 `make grade` | 见下节 | RR 与 CFS 已运行；完整评分依赖 Stride |
+
+### 功能模块二与 Challenge 2
+
+在 WSL 中从 `lab6/code` 构建。切换调度类之前先清理目标文件，再重新编译。
+
+```sh
+# RR
+make clean
+make -j4 build-priority
+make qemu
+
+# CFS
+make clean
+make -j4 build-priority DEFS=-DLAB6_SCHED_CFS
+make qemu
+```
+
+原版 `make grade GDB=gdb-multiarch` 注入测试后，`build-priority` 因当前源码缺少 `stride_sched_class` 定义而无法链接，评分退出码为 2。随后在 WSL 临时副本里跳过 Stride 的测试调用和对应的 10 分评分项，用原有 RR 和其余课程检查重新执行，退出码为 0。以下为两次命令的输出节选。
+
+```text
+lab6 injection complete
+priority:                gmake build-priority failed
+make: *** [Makefile:264: grade] Error 1
+复查链接输出：undefined reference to `stride_sched_class`
+
+lab6 injection complete
+priority:                (3.4s)
+  -check result:                               -RR Scheduler:                             OK
+OK
+  -check output:                             OK
+Total Score: 50/50
+```
+
+QEMU 控制台的 `acc` 为计算循环计数，`sched result` 是程序将各计数除以权重 1 的计数后四舍五入得到的整数。
+
+| 子进程权重 | RR `acc` | CFS `acc` |
+|------------|-----------|------------|
+| 1 | 704000 | 236000 |
+| 2 | 664000 | 436000 |
+| 3 | 708000 | 640000 |
+| 4 | 688000 | 856000 |
+| 5 | 660000 | 1068000 |
+
+RR 启动显示 `sched class: RR_scheduler`。五个子进程的计数接近，控制台打印 `sched result: 1 1 1 1 1`。CFS 启动显示 `sched class: cfs_scheduler`。权重越大，计算次数越多，控制台打印 `sched result: 1 2 3 4 5`。两次运行都打印了 `all user-mode processes have quit.` 和 `init check memory pass.`。
 
 ---
 
@@ -223,6 +403,15 @@ flowchart TD
 #### 重要但未在本次负责范围中实现或验证的知识点
 
 多核调度还需要处理跨 CPU 的任务迁移、负载均衡和并发访问运行队列。本实验框架使用单个运行队列，依靠控制本地中断保护调度路径。
+
+#### 模块二与 Challenge 2 对应的知识点
+
+| 实验中的内容 | 对应的 OS 原理 |
+|--------------|---------------|
+| RR 的队尾入队和队首选取 | 时间片轮转。按就绪顺序给进程运行机会，通过时钟抢占限制连续运行时长。 |
+| CFS 的权重和虚拟运行时间 | 比例份额。以归一化的运行时间比较服务进度，让持续就绪的进程按权重分享 CPU。 |
+
+优先级反转涉及高优先级进程等待低优先级进程持有的锁。它需要锁等待关系和优先级继承机制，本实验的 `priority` 用例考察同一运行队列中持续就绪进程的 CPU 分配。
 
 ### AI 协作开发的经验
 

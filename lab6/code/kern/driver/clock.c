@@ -6,7 +6,7 @@
 
 volatile size_t ticks;
 
-static inline uint64_t get_cycles(void)
+uint64_t clock_read_time(void)
 {
 #if __riscv_xlen == 64
     uint64_t n;
@@ -25,8 +25,6 @@ static inline uint64_t get_cycles(void)
 #endif
 }
 
-static uint64_t timebase = 100000;
-
 /* *
  * clock_init - initialize 8253 clock to interrupt 100 times per second,
  * and then enable IRQ_TIMER.
@@ -42,4 +40,4 @@ void clock_init(void)
     cprintf("++ setup timer interrupts\n");
 }
 
-void clock_set_next_event(void) { sbi_set_timer(get_cycles() + timebase); }
+void clock_set_next_event(void) { sbi_set_timer(clock_read_time() + CLOCK_TICK_INTERVAL); }
