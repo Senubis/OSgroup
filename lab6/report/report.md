@@ -14,7 +14,7 @@
 |------|----------------|
 | 2411356-华轩宁 | 前序实验代码补全、功能模块一：调度器框架准备、代码更新与理解 |
 | 2412979-单馨淼 | 功能模块二：Round Robin 调度算法，Challenge 2：CFS 调度算法 |
-| 待补充 | 功能模块三：Stride Scheduling 调度算法 |
+| 2413015-孙若晴 | 功能模块三：Stride Scheduling 调度算法 |
 
 ---
 
@@ -33,6 +33,7 @@
 |------|------------|---------|------|
 | 2411356-华轩宁 | Codex | GPT6.1-Sol | 协助补全前序代码、接入调度框架、验证框架行为及整理报告 |
 | 2412979-单馨淼 | Codex | GPT-6 | WSL Ubuntu 22.04、RISC-V GCC 10.2.0、QEMU 6.2.0、GDB Multiarch |
+| 2413015-孙若晴 | Codex | GPT6.1-Sol | Stride 实现与验证。WSL Ubuntu 24.04、RISC-V GCC 13.2.0、QEMU 8.2.2 |
 
 
 
@@ -49,7 +50,8 @@
 1. **功能模块一：调度器框架准备。** 补入前序实验代码，初始化 PCB 的调度字段，把时钟中断和进程切换接到调度类接口。
 2. **功能模块二：Round Robin。** 使用链表维护可运行进程，通过时间片轮转让各进程依次执行。
 3. **功能模块三：Stride Scheduling。** 使用斜堆选择当前 stride 最小的进程，并按优先级更新其 stride。
-4. **Challenge 2：CFS。** 按进程权重折算实际运行时间，从斜堆中选择虚拟运行时间最小的进程。
+4. **Challenge 1：FIFO 与非抢占式 SJF。** 在同一组长短任务和等长任务上比较等待时间与周转时间。
+5. **Challenge 2：CFS。** 按进程权重折算实际运行时间，从斜堆中选择虚拟运行时间最小的进程。
 
 ---
 
@@ -270,6 +272,119 @@ Lab5 从当前进程在 `proc_list` 中的位置开始向后扫描，找到第�
 
 原版评分在链接 Stride 测试时找不到当前模板尚未实现的 `stride_sched_class`。在 WSL 临时副本跳过该模块的测试调用与评分项，执行 RR 检查和 `priority` 用例。构建错误及两次评分结果见第五节。
 
+### 功能模块三：Stride Scheduling 调度算法
+
+**负责人**　2413015-孙若晴
+
+#### 最终提示词
+
+```text
+[PROMPT]
+直接修改 kern/schedule/default_sched_stride.c，在 lab6 function3 标记处实现
+Stride 调度。在 sched_init() 中增加 LAB6_SCHED_STRIDE 选项。沿用 RR 默认启动
+方式和 CFS 构建选项。
+
+[RELY]
+复用 sched.h 的 sched_class、run_queue，proc.h 的 lab6_stride、
+lab6_priority、time_slice，以及 libs/skew_heap.h 的斜堆接口。
+schedule() 在 pick_next() 后负责出队，空队列时切换到 idleproc。
+
+[GUARANTEE]
+实现 proc_stride_comp_f、stride_init、stride_enqueue、stride_dequeue、
+stride_pick_next、stride_proc_tick。定义 stride_sched_class，名称为
+"stride_scheduler"。
+
+[SPECIFICATION]
+- 比较：输入两个有效堆节点，按 32 位环形差判断 stride 顺序，返回 -1、0 或 1。
+- 初始化：将待初始化队列置空，计数清零，设置有效的时间片上限。
+- 入队：将未入队进程插入斜堆，同步队列归属和计数。保留有效的剩余时间片，
+  耗尽或越界时补足。
+- 出队：移除属于该队列的进程，复位堆节点、清空队列归属并更新计数。
+- 选择：空队列返回 NULL，否则选 stride 最小者并按优先级推进其 stride。
+  优先级为 0 时按 1 处理，步长至少为 1。
+- 节拍：当前进程的正时间片减 1，耗尽时设置 need_resched。
+
+运行原版 make grade，并在 QEMU 中启用 Stride 跑 priority。报告记录实际输出，
+说明 stride 回绕的处理，以及长期 CPU 时间份额为何近似与优先级成正比。
+```
+
+#### 调度规则与实现
+
+| 函数 | 实现 |
+|------|------|
+| `proc_stride_comp_f()` | 将两个堆节点还原为 PCB，按 32 位环形差比较 `lab6_stride`。相等时返回 `0`。 |
+| `stride_init()` | 初始化链表哨兵，将斜堆根置空、`proc_num` 清零，设置 `MAX_TIME_SLICE`。 |
+| `stride_enqueue()` | 断言进程尚未归属队列。保留范围内的剩余时间片，耗尽或越界时补足。插入斜堆后同步 `rq` 和 `proc_num`。 |
+| `stride_dequeue()` | 从斜堆移除指定节点，复位节点的父子指针，清空进程的 `rq` 并递减 `proc_num`。 |
+| `stride_pick_next()` | 队列为空时返回 `NULL`。否则选堆顶并推进其 `stride`，由 `schedule()` 随即将该节点出队。 |
+| `stride_proc_tick()` | 对正的时间片减一，余额为零时设置 `need_resched`。 |
+
+`stride_sched_class` 将五个回调接入 `sched_class`。默认启动选择 RR，定义 `LAB6_SCHED_STRIDE` 后选择 Stride。CFS 继续通过 `LAB6_SCHED_CFS` 选择。实现复用 PCB 内嵌的斜堆节点，队列无需为入队操作额外分配内存。
+
+**32 位回绕。** 用 `uint32_t` 计算 `delta = left - right`，减法和步长累加都按模 `2^32` 运算。在两个累计值的实际间距小于半个周期时，`0 < delta < 2^31` 表示 `left` 在后，`delta > 2^31` 表示 `left` 在前。例如 `0xFFFFFFFE - 1` 得到 `0xFFFFFFFD`，代表前者在回绕前，比后者早三个单位。恰好相隔半个周期时，环形差无法区分先后，比较器按原始数值给出一致的顺序。`BIG_STRIDE = 2^20`，因此单次推进量远小于半个周期。环形比较能还原先后的前提仍是待比较的真实间距小于半个周期。
+
+**长期比例。** 每次选中进程时增加 `max(1, BIG_STRIDE / priority)`，其中优先级 `0` 按 `1` 处理。设持续就绪的两个进程各被选中 `N_i`、`N_j` 次。如果每次都用完等长时间片，忽略起始差异和整数取整，累计推进量分别约为 `N_i × BIG_STRIDE / p_i` 和 `N_j × BIG_STRIDE / p_j`。调度器总是选累计值较小的进程，持续竞争时两者的累计推进量长期接近，因此 `N_i / N_j ≈ p_i / p_j`。时间片等长时，调度次数比例也就是 CPU 时间比例。
+
+#### 实现迭代过程
+
+先用课程测试检查调度类名称、五个回调和队列状态，再单独构建 Stride 启动 `priority`。Ubuntu 22.04 中的工具链在链接时发生 RV32/RV64 ABI 不匹配。改用 Ubuntu 24.04 的 RISC-V 工具链后，原版评分和 Stride 启动均通过。另用临时测试直接驱动调度代码，覆盖课程评分未单独检查的回绕和步长边界。
+
+### Challenge 1：FIFO 与非抢占式 SJF
+
+#### 最终提示词
+
+```text
+[PROMPT]
+直接修改项目文件。在 kern/schedule/default_sched_basic.c 实现 FIFO 和
+非抢占式 SJF，在 sched_init() 中加入构建选项，在 sched_bench.c 中编写对比测试。
+
+[RELY]
+复用 sched_class、run_queue、run_link 和现有链表接口。用 kernel_thread()
+创建测试任务，用 clock_read_time() 计时，用 do_wait() 回收任务。
+
+[GUARANTEE]
+定义 fifo_sched_class 和 sjf_sched_class。两者共用队列初始化、入队、出队
+和节拍回调，各自实现选取逻辑。SJF 使用独立的 PCB 工作量估计字段。
+
+[SPECIFICATION]
+- 队列：初始化为空。未入队进程从队尾插入，出队时同步更新归属和计数。
+- FIFO：空队列返回 NULL，否则选择最早入队的进程。
+- SJF：空队列返回 NULL，否则选择估计 CPU burst 最短的进程。估计相同时
+  按入队顺序选择。缺少估计时使用统一默认值。
+- 节拍：两种算法都由进程阻塞、退出或主动让出触发切换，时钟节拍不触发抢占。
+- 测试：分别用“长任务先入队”和“任务等长”两组负载运行 FIFO 与 SJF。
+  每组使用相同任务和入队顺序，记录执行顺序、平均等待时间和平均周转时间。
+
+在 QEMU 中实测两种策略，报告记录结果，并说明 FIFO 的长任务阻塞效应和
+SJF 对估计准确度的依赖。
+```
+
+#### 调度规则与实现
+
+`default_sched_basic.c` 定义 `fifo_sched_class` 和 `sjf_sched_class`。两者共用链表队列的初始化、入队、出队和时钟节拍回调。可运行进程加入队尾。出队时复位 `run_link`，清空 `rq` 并减少 `proc_num`。队列为空时，两种策略都返回 `NULL`，通用调度框架会选择 idle。
+
+| 策略 | 选取逻辑 | 开销 |
+|------|----------|------|
+| FIFO | 取链表队首，即最早入队的进程。 | 选取为 `O(1)`。 |
+| 非抢占式 SJF | 从队首扫描就绪进程，选择 `sjf_burst_estimate` 最小的一个。估计相同时保留先入队者。PCB 初值 `0` 代表缺少估计，比较时统一用 `CLOCK_TICK_INTERVAL`。 | 每次选取扫描至多一次就绪队列，为 `O(n)`。 |
+
+共享的节拍回调不设置 `need_resched`。正在运行的任务会在阻塞、退出或主动让出时把 CPU 交给下一个任务。`sched_init()` 通过 `LAB6_SCHED_FIFO` 或 `LAB6_SCHED_SJF` 选择对应算法。
+
+#### 对比测试设计
+
+`sched_bench.c` 在 `LAB6_SCHED_BENCH` 构建下由 `init_main()` 启动。两种调度策略使用同一份测试代码，以相同顺序 A、B、C 调用 `kernel_thread()`。创建期间保存并关闭中断，三个任务全部就绪后恢复原中断状态。SJF 使用测试给出的 CPU burst 估计。父线程调用 `do_wait()` 回收每个子线程，父线程在测量期间使用较大的 SJF 估计，避免被第一个退出的子线程唤醒后排到测试任务前面。
+
+| 负载 | A | B | C |
+|------|--:|--:|--:|
+| 长任务先入队 | 120 ms | 20 ms | 40 ms |
+| 任务等长 | 40 ms | 40 ms | 40 ms |
+
+`clock_read_time()` 记录入队后、开始执行和完成工作时的计数。等待时间为 `开始 − 入队`，周转时间为 `完成 − 入队`。测试任务运行期间持续占用 CPU，完成时检查调度次数和 `need_resched`，核对没有发生时间片抢占。所有子线程回收后统一打印执行顺序和平均值，减少串口输出对负载的干扰。
+
+#### 实现迭代过程
+
+测试模式在内存检查后通过 SBI 退出 QEMU。第一次打开测试构建时，`proc.c` 只在 `DEBUG_GRADE` 下引入 `sbi.h`，链接找不到 `sbi_shutdown()`。引入该头文件后，FIFO 和 SJF 的测试构建均正常结束，原版评分也通过。
+
 ### Challenge 2：CFS 调度算法
 
 **负责人**　2412979-单馨淼
@@ -339,7 +454,7 @@ uCore 版复用已有斜堆。等待进程以 `cfs_vruntime` 排序，堆顶是�
 |------|------|----------|
 | 宿主 GCC 语法检查 | 47 个 C 编译单元通过 | 检查 C 源码语法和声明 |
 | 调度框架模拟 | 通过 | 使用临时调度类驱动 `sched.c`，覆盖唤醒入队、节拍转发、当前进程重新入队、idle 回退和恢复中断状态 |
-| RV64 构建、QEMU 和 `make grade` | 见下节 | RR 与 CFS 已运行；完整评分依赖 Stride |
+| RV64 构建、QEMU 和 `make grade` | 见本节后续记录 | RR、CFS 和 Stride 已运行，原版评分为 60/60 |
 
 ### 功能模块二与 Challenge 2
 
@@ -357,7 +472,7 @@ make -j4 build-priority DEFS=-DLAB6_SCHED_CFS
 make qemu
 ```
 
-原版 `make grade GDB=gdb-multiarch` 注入测试后，`build-priority` 因当前源码缺少 `stride_sched_class` 定义而无法链接，评分退出码为 2。随后在 WSL 临时副本里跳过 Stride 的测试调用和对应的 10 分评分项，用原有 RR 和其余课程检查重新执行，退出码为 0。以下为两次命令的输出节选。
+合入 Stride 前，原版 `make grade GDB=gdb-multiarch` 注入测试后，`build-priority` 因当时的源码缺少 `stride_sched_class` 定义而无法链接，评分退出码为 2。随后在 WSL 临时副本里跳过 Stride 的测试调用和对应的 10 分评分项，用原有 RR 和其余课程检查重新执行，退出码为 0。以下为两次命令的输出节选。
 
 ```text
 lab6 injection complete
@@ -384,6 +499,93 @@ QEMU 控制台的 `acc` 为计算循环计数，`sched result` 是程序将各�
 | 5 | 660000 | 1068000 |
 
 RR 启动显示 `sched class: RR_scheduler`。五个子进程的计数接近，控制台打印 `sched result: 1 1 1 1 1`。CFS 启动显示 `sched class: cfs_scheduler`。权重越大，计算次数越多，控制台打印 `sched result: 1 2 3 4 5`。两次运行都打印了 `all user-mode processes have quit.` 和 `init check memory pass.`。
+
+### 功能模块三 Stride 验证
+
+在 WSL Ubuntu 24.04 中使用 RISC-V GCC 13.2.0、QEMU 8.2.2 和 GDB Multiarch 15.1。评分和启动各用独立的构建结果。运行了以下命令，评分脚本保留全部检查。
+
+```sh
+make grade GDB=gdb-multiarch
+make clean
+make -j4 build-priority DEFS=-DLAB6_SCHED_STRIDE
+make qemu
+```
+
+原版 `make grade` 的退出码为 `0`，评分输出如下。
+
+```text
+lab6 injection complete
+priority:                (3.2s)
+  -check result:                               -RR Scheduler:                             OK
+  -Stride Scheduler:                         OK
+OK
+  -check output:                             OK
+Total Score: 60/60
+```
+
+启用 Stride 后，QEMU 串口输出如下。各子进程结束后，内核继续处理时钟节拍，验证命令通过定时终止结束 QEMU。
+
+```text
+sched class: stride_scheduler
+kernel_execve: pid = 2, name = "priority".
+main: pid 3, acc 236000, time 2090
+main: pid 4, acc 484000, time 2270
+main: pid 5, acc 652000, time 2310
+main: pid 6, acc 712000, time 2350
+main: pid 7, acc 968000, time 2400
+sched result: 1 2 3 3 4
+all user-mode processes have quit.
+init check memory pass.
+```
+
+优先级 `1` 至 `5` 的子进程循环计数依次增加。相对于优先级 `1`，计数比例约为 `1.00 : 2.05 : 2.76 : 3.02 : 4.10`，反映了权重越高、获得的计算机会越多。`acc` 是有限运行窗口内的循环次数，子进程的运行与退出时刻也有差异。
+
+同次复跑中，默认构建显示 `RR_scheduler`，使用 `LAB6_SCHED_CFS` 的构建显示 `cfs_scheduler`。两个 `priority` 用例均结束并通过内存检查。
+
+临时测试还验证了跨 `0xFFFFFFFF` 的比较与累加、零优先级回退、最小步长、时间片保留与耗尽、出队状态。让三个持续就绪的模拟进程以 `1 : 2 : 3` 的优先级竞争 `6000` 次选取机会，从回绕附近起步，各自的调度次数与 `1000`、`2000`、`3000` 的偏差均不超过两次。
+
+### Challenge 1 的 QEMU 对比验证
+
+在 WSL Ubuntu 24.04 中分别构建并启动两种策略。QEMU 的 `rdtime` 计数器频率为 10 MHz，表中 `1 ms` 等于 `10,000` 个计数。
+
+```sh
+make clean
+make -j4 DEFS='-DLAB6_SCHED_FIFO -DLAB6_SCHED_BENCH'
+make qemu
+make clean
+make -j4 DEFS='-DLAB6_SCHED_SJF -DLAB6_SCHED_BENCH'
+make qemu
+make grade GDB=gdb-multiarch
+```
+
+实测串口输出节选如下。
+
+```text
+sched class: fifo_scheduler
+[sched_bench] long-first order=A,B,C avg_wait_ticks=870578 avg_turnaround_ticks=1470578
+[sched_bench] equal order=A,B,C avg_wait_ticks=400596 avg_turnaround_ticks=800596
+[sched_bench] PASS
+init check memory pass.
+
+sched class: sjf_scheduler
+[sched_bench] long-first order=B,C,A avg_wait_ticks=275869 avg_turnaround_ticks=875874
+[sched_bench] equal order=A,B,C avg_wait_ticks=400569 avg_turnaround_ticks=800569
+[sched_bench] PASS
+init check memory pass.
+```
+
+| 负载 | 策略 | 执行顺序 | 平均等待时间 | 平均周转时间 |
+|------|------|----------|-------------:|-------------:|
+| 长任务先入队 | FIFO | A → B → C | 87.06 ms | 147.06 ms |
+| 长任务先入队 | SJF | B → C → A | 27.59 ms | 87.59 ms |
+| 任务等长 | FIFO | A → B → C | 40.06 ms | 80.06 ms |
+| 任务等长 | SJF | A → B → C | 40.06 ms | 80.06 ms |
+
+长任务先入队时，FIFO 先执行 A，后面的短任务 B 和 C 需等待 A 完成。这是先到先服务中的长任务阻塞效应。SJF 优先运行 B 和 C，平均等待时间减少约 68.3%，平均周转时间减少约 40.4%。A 从第一个运行变成最后一个运行。在等长负载下，两种策略都保持 A、B、C 的入队顺序，平均值在表中精度下相同。
+
+对比测试为 SJF 提供与目标工作量相同的估计。估计不准时，短任务可能获得较大的估计值，排序带来的等待时间优势会减弱。非抢占式 SJF 只在有调度机会时重选，即使更短的任务在长任务运行期间入队，也要等当前任务主动让出、阻塞或退出。
+
+两个 QEMU 进程均以 `0` 退出，均打印 `[sched_bench] PASS` 和 `init check memory pass.`。实验完成后复跑原版 `make grade GDB=gdb-multiarch`，退出码为 `0`，RR 与 Stride 检查均为 `OK`，总分仍为 `60/60`。
 
 ---
 
@@ -415,4 +617,4 @@ RR 启动显示 `sched class: RR_scheduler`。五个子进程的计数接近，�
 
 ### AI 协作开发的经验
 
-提示词按初始化、节拍、进程选择三段写出预期行为，便于逐段核对上一实验的代码和 Lab6 的接口。走查时发现了用户指针宽度和评分提前退出两个移植问题。宿主检查覆盖 C 语法和通用队列路径，实际切换、优先级效果和评分仍需要 QEMU 联调。
+提示词按初始化、节拍、进程选择三段写出预期行为，便于逐段核对上一实验的代码和 Lab6 的接口。走查时发现了用户指针宽度和评分提前退出两个移植问题。宿主检查覆盖 C 语法和通用队列路径。QEMU 的 `priority` 验证了实际进程切换和调度份额，原版课程评分覆盖 RR、Stride 和启动检查。
