@@ -12,9 +12,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <unistd.h>
-#ifdef DEBUG_GRADE
 #include <sbi.h>
-#endif
 
 /* ------------- process/thread mechanism design&implementation -------------
 (an simplified Linux process/thread mechanism )
@@ -122,6 +120,7 @@ alloc_proc(void)
         proc->lab6_priority = 1;
         proc->cfs_vruntime = 0;
         proc->cfs_exec_start = 0;
+        proc->sjf_burst_estimate = 0;
     }
     return proc;
 }
@@ -865,6 +864,9 @@ static int init_main(void *arg)
 {
     size_t free_pages = nr_free_pages();
     size_t allocated = kallocated();
+#ifdef LAB6_SCHED_BENCH
+    sched_bench_run();
+#endif
     int pid = kernel_thread(user_main, NULL, 0);
     if (pid <= 0)
     {
@@ -885,7 +887,7 @@ static int init_main(void *arg)
     assert(nr_free_pages() == free_pages);
     assert(kallocated() == allocated);
     cprintf("init check memory pass.\n");
-#ifdef DEBUG_GRADE
+#if defined(DEBUG_GRADE) || defined(LAB6_SCHED_BENCH)
     sbi_shutdown();
 #endif
 

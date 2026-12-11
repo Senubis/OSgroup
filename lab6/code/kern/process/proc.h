@@ -67,6 +67,7 @@ struct proc_struct
     uint32_t lab6_priority;                 // For lab6 only: the priority of process, set by lab6_set_priority(uint32_t)
     uint64_t cfs_vruntime;
     uint64_t cfs_exec_start;
+    uint64_t sjf_burst_estimate;            // Estimated CPU burst in rdtime units, or zero if unknown.
 };
 
 #define PF_EXITING 0x00000001 // getting shutdown

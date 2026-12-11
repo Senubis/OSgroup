@@ -50,6 +50,7 @@ struct run_queue
 };
 
 void sched_init(void);
+void sched_bench_run(void);
 void wakeup_proc(struct proc_struct *proc);
 void schedule(void);
 void sched_class_proc_tick(struct proc_struct *proc);
