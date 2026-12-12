@@ -2,6 +2,9 @@
 #include <proc.h>
 #include <sem.h>
 #include <monitor.h>
+#ifdef LAB7_RCU_TEST
+#include <rcu.h>
+#endif
 #include <assert.h>
 #ifdef LAB7_LOCKDIAG
 #include <lockdiag.h>
@@ -139,7 +142,40 @@ struct proc_struct *philosopher_proc_condvar[N]; // N philosopher
 int state_condvar[N];                            // the philosopher's state: EATING, HUNGARY, THINKING  
 monitor_t mt, *mtp=&mt;                          // monitor
 
-//lab7 function2 YOUR CODE
+//lab7 function2 2412979
+static void phi_test_condvar(int i) {
+    if (state_condvar[i] == HUNGRY && state_condvar[LEFT] != EATING &&
+        state_condvar[RIGHT] != EATING) {
+        state_condvar[i] = EATING;
+        cond_signal(&mtp->cv[i]);
+    }
+}
+
+static void phi_leave_monitor(void) {
+    if (mtp->next_count > 0) {
+        up(&mtp->next);
+    } else {
+        up(&mtp->mutex);
+    }
+}
+
+static void phi_take_forks_condvar(int i) {
+    down(&mtp->mutex);
+    state_condvar[i] = HUNGRY;
+    phi_test_condvar(i);
+    while (state_condvar[i] != EATING) {
+        cond_wait(&mtp->cv[i]);
+    }
+    phi_leave_monitor();
+}
+
+static void phi_put_forks_condvar(int i) {
+    down(&mtp->mutex);
+    state_condvar[i] = THINKING;
+    phi_test_condvar(LEFT);
+    phi_test_condvar(RIGHT);
+    phi_leave_monitor();
+}
 
 //---------- philosophers using monitor (condition variable) ----------------------
 int philosopher_using_condvar(void * arg) { /* arg is the No. of philosopher 0~N-1*/
@@ -163,6 +199,9 @@ int philosopher_using_condvar(void * arg) { /* arg is the No. of philosopher 0~N
 }
 
 void check_sync(void){
+#ifdef LAB7_RCU_TEST
+    rcu_test();
+#endif
 
 #ifdef LAB7_LOCKDIAG
     lockdiag_demo();
